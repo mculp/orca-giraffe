@@ -1,0 +1,393 @@
+import { describe, draftFor, evidenceState, groups, names, timeline, title } from './model.mjs'
+import { kinds } from './studio-model.mjs'
+
+const paths = {
+  studio: 'M3 3h7v6H3zM14 15h7v6h-7zM6.5 9v6a3 3 0 0 0 3 3H14M14 6h7m-3.5-3.5v7',
+  flow: 'M3 3h7v6H3zM14 15h7v6h-7zM6.5 9v6a3 3 0 0 0 3 3H14M10 6h4a3 3 0 0 1 3 3v6',
+  approval: 'M12 2 22 12 12 22 2 12Z M8 12l3 3 5-6',
+  question: 'M4 4h16v13h-7l-5 4v-4H4zM10 9a2 2 0 1 1 3 1.7L12 12m0 2h.1',
+  review: 'M2 12Q12 -3 22 12Q12 27 2 12ZM15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0',
+  search: 'M16 10a6.5 6.5 0 1 1-13 0 6.5 6.5 0 1 1 13 0M14.5 15l6 6',
+  repro: 'M5 9a8 8 0 1 1 0 7m0-13v6h6M12 8v5l3 1',
+  list: 'M9 6h12M9 12h12M9 18h12M2 6l1.5 1.5L6 4.5M2 12l1.5 1.5 2.5-3M2 18l1.5 1.5 2.5-3',
+  code: 'M7 6l-5 6 5 6M17 6l5 6-5 6M14 4l-4 16',
+  shield: 'M12 2 20 5v6q0 7-8 11-8-4-8-11V5ZM8 12l3 3 5-6',
+  pull: 'M6 9a3 3 0 1 1 0-6 3 3 0 1 1 0 6M6 9v9M9 18a3 3 0 1 1-6 0 3 3 0 1 1 6 0M18 15V9q0-3-3-3h-2m3-3-3 3 3 3M21 18a3 3 0 1 1-6 0 3 3 0 1 1 6 0',
+  lock: 'M5 10h14v11H5zM8 10V7a4 4 0 1 1 8 0v3M12 14v3',
+  copy: 'M9 9h11v12H9zM5 16H3V3h12v2',
+  settings: 'M3 7h8m4 0h6M3 17h3m4 0h11M15 7a2 2 0 1 1-4 0 2 2 0 1 1 4 0M10 17a2 2 0 1 1-4 0 2 2 0 1 1 4 0',
+  undo: 'M9 4 3 10l6 6M3 10h10q7 0 7 8',
+  redo: 'M15 4l6 6-6 6M21 10H11q-7 0-7 8',
+  trash: 'M3 6h18M6 6l1 15h10l1-15M9 6V3h6v3M10 10v7m4-7v7',
+  terminal: 'M3 4h18v16H3zM7 9l3 3-3 3m6 0h4',
+  plus: 'M12 5v14M5 12h14',
+  back: 'M19 12H5l6-6m-6 6 6 6',
+  next: 'M5 12h14l-6-6m6 6-6 6',
+  issue: 'M3 10a9 9 0 1 1 11 11ZM3 14l7 7M4 19l1 1',
+  repo: 'M5 18V5a2 2 0 0 1 2-2h12v14H7a2 2 0 0 0 0 4h12v-4M9 7h6',
+  branch: 'M6 4v12m0-2c0-5 12 0 12-7M4 18a2 2 0 1 0 4 0 2 2 0 0 0-4 0M16 5a2 2 0 1 0 4 0 2 2 0 0 0-4 0',
+  browse: 'M8 5h13M8 12h13M8 19h13M3 5h.5M3 12h.5M3 19h.5',
+  refresh: 'M20 10a8 8 0 1 0-1 7M20 4v6h-6',
+  arrow: 'm9 6 6 6-6 6',
+  external: 'M14 4h6v6m0-6L9 15m1-10H5a1 1 0 0 0-1 1v13a1 1 0 0 0 1 1h13a1 1 0 0 0 1-1v-5',
+  down: 'm6 9 6 6 6-6',
+  check: 'm5 12 4 4L19 6',
+  stop: 'M8 6v12m8-12v12',
+  alert: 'M12 5v8m0 5h.01',
+  close: 'm6 6 12 12M6 18 18 6',
+  commit: 'M2 12h5m10 0h5M7 12a5 5 0 1 0 10 0 5 5 0 1 0-10 0',
+  time: 'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 7v5l3 2',
+  file: 'M6 3h8l5 5v13H6zM14 3v6h5M9 13h7m-7 4h5'
+}
+
+function svg(tag, attrs) {
+  const node = document.createElementNS('http://www.w3.org/2000/svg', tag)
+  for (const [name, value] of Object.entries(attrs)) node.setAttribute(name, value)
+  return node
+}
+
+export function icon(name) {
+  const node = svg('svg', { viewBox: '0 0 24 24', class: 'icon', 'aria-hidden': true })
+  node.append(svg('path', { d: paths[name] }))
+  return node
+}
+
+// All values from a run become text nodes, including questions and errors.
+export function el(tag, style, ...contents) {
+  const node = document.createElement(tag)
+  node.className = style
+  node.append(...contents.filter(item => item != null))
+  return node
+}
+
+export function button(style, action, value, ...contents) {
+  const node = el('button', style, ...contents)
+  node.type = 'button'
+  node.dataset.action = action
+  node.dataset.value = value
+  return node
+}
+
+function disclosure(label, expanded) {
+  label.setAttribute('aria-expanded', String(expanded))
+  return label
+}
+
+function badge(status) {
+  return el('span', 'badge ' + status, names[status] || title(status))
+}
+
+export const short = hash => hash?.startsWith('preview-') ? hash : hash?.slice(0, 8)
+export const money = value => '$' + Number(value).toFixed(2)
+const stamp = (ts, options) => new Date(ts).toLocaleString(undefined, options)
+const when = ts => stamp(ts, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
+const label = (key, value) => el('div', 'field', el('span', 'muted', key), el('span', 'value', value))
+
+// The catalog reads metadata only. A selected run has checked evidence.
+function rowStatus(row, { preview, run }) {
+  if (row.status !== 'draft_pr') return row.status
+  if (preview) return 'simulated'
+  if (row.run_id !== run?.run_id || row.revision !== run.revision) return 'draft_reported'
+  return draftFor(run) ? 'draft_pr' : 'unconfirmed'
+}
+
+export function browser(state) {
+  const root = el('section', 'browser', el('h2', '', state.preview ? 'Preview runs' : 'Local runs'))
+  if (state.setup) root.append(el('p', 'hint', 'In Settings → Plugins → Giraffe, set the executable and configuration file. Set only a runs directory for read-only access.'))
+  else if (!state.rows.length && !state.error) {
+    root.append(el('p', 'hint', state.project ? 'No runs yet for ' + state.project.github_repo + '.' : 'No runs found. Check the runs directory in Giraffe settings.'))
+    if (state.project) root.append(button('primary', 'new', '', icon('plus'), 'New run'))
+  }
+  if (state.rows.length > 5 || state.query) {
+    const search = el('input', 'search')
+    search.type = 'search'
+    search.placeholder = 'Filter by ticket, title or run ID'
+    search.setAttribute('aria-label', search.placeholder)
+    search.value = state.query || ''
+    root.append(search)
+  }
+  for (const row of state.rows) {
+    const current = row.run_id === state.run?.run_id
+    root.append(button('run-row' + (current ? ' selected' : ''), 'select', row.run_id,
+      el('div', 'between', el('code', 'ticket', row.ticket.id), badge(rowStatus(row, state))),
+      el('strong', '', row.ticket.title), el('span', 'muted', when(row.created_at) + ' · ' + short(row.run_id))))
+  }
+  root.append(el('p', 'no-match muted', 'No matching runs'))
+  if (state.skipped) root.append(el('p', 'muted', 'Unreadable run records skipped · ' + state.skipped))
+  root.append(button('secondary', 'switch', '', state.preview ? 'View local runs' : 'Explore sample runs'))
+  return root
+}
+
+function publication(draft) {
+  const box = el('div', 'notice publication')
+  if (!draft.url) {
+    box.append(el('strong', '', draft.label), el('div', 'muted', 'Check the draft on the original GitHub host.'))
+    return box
+  }
+  const address = el('code', 'pr-address', draft.url)
+  if (!window.orca?.shell?.openExternal) {
+    box.append(el('strong', '', draft.label), address)
+    return box
+  }
+  const open = el('button', 'pr-link', draft.label, icon('external'))
+  open.type = 'button'
+  open.title = 'Open ' + draft.label + ' on GitHub'
+  open.onclick = async () => {
+    try {
+      const result = await window.orca.shell.openExternal(draft.url)
+      if (!result.opened && result.reason !== 'cancelled') box.append(address)
+    } catch { box.append(address) }
+  }
+  box.append(open, el('div', 'muted', 'Recorded at publication'))
+  return box
+}
+
+function summary({ run, preview, error, draft }) {
+  const disabled = preview || error
+  let status = run.terminal && !['verified', 'planned', 'unconfirmed'].includes(run.status) ? 'done' : run.status
+  if (status === 'draft_pr' && !draft) status = preview ? 'simulated' : 'unconfirmed'
+  const header = el('section', 'summary',
+    el('div', 'between', button('ticket', 'browse', '', run.ticket.id, icon('down')), badge(status)),
+    el('h1', '', run.ticket.title))
+  const meta = el('div', 'meta', icon('time'), when(run.created_at))
+  if (run.candidate_sha) {
+    const sha = el('code', '', short(run.candidate_sha))
+    sha.title = run.candidate_sha
+    meta.append(icon('commit'), sha)
+  }
+  header.append(meta)
+  if (run.ticket?.pull_request) {
+    const pr = run.ticket.pull_request
+    const prMeta = el('div', 'meta pr-meta', icon('pull'), el('code', '', (pr.repository ? pr.repository + '#' : '#') + pr.number))
+    if (pr.head_sha) {
+      const head = el('code', '', short(pr.head_sha))
+      head.title = (pr.head_ref ? pr.head_ref + ' · ' : '') + pr.head_sha
+      prMeta.append(el('span', 'muted', 'head'), head)
+    }
+    if (pr.base_sha) {
+      const base = el('code', '', short(pr.base_sha))
+      base.title = (pr.base_ref ? pr.base_ref + ' · ' : '') + pr.base_sha
+      prMeta.append(el('span', 'muted', 'base'), base)
+    }
+    header.append(prMeta)
+  }
+  if (run.workflow) {
+    const workflow = el('div', 'meta wf-version', icon('flow'), run.workflow.name + ' · v' + run.workflow.version)
+    if (run.workflow.digest) workflow.title = run.workflow.digest
+    header.append(workflow)
+  }
+  if (preview) header.append(el('div', 'notice', run.status === 'planned' && run.ticket?.pull_request ?
+    'Sample run. Findings and takeover plan ready. No code changes or draft PR.' :
+    'Sample run. No branch pushed or draft PR opened.'))
+  else if (draft) header.append(publication(draft))
+  else if (status === 'unconfirmed') header.append(el('div', 'notice failed', 'No matching draft PR record for this commit.'))
+  else if (status === 'planned') header.append(el('div', 'notice success', 'Plan ready. This workflow stops before Build.'))
+  else if (status === 'verified') header.append(el('div', 'notice success', 'Verified locally. No branch pushed or draft PR opened.'))
+  if (run.error) header.append(el('div', status === 'cancelled' ? 'notice' : 'notice failed', run.error))
+  if (run.cancel_requested && status !== 'cancelled') header.append(el('div', 'notice', 'Cancellation requested'))
+  const controls = el('div', 'run-actions')
+  for (const [action, text] of [['resume', 'Resume'], ['sync', 'Sync'], ['cancel', 'Cancel run']]) {
+    if (!run.actions?.includes(action) || disabled) continue
+    controls.append(button('compact ' + action, action, '', text))
+  }
+  if (controls.children.length) header.append(controls)
+  return header
+}
+
+function facts(artifact, state) {
+  const reader = state.preview ? el('p', 'muted', 'Sample metadata only') :
+    button('compact view-artifact', 'artifact', artifact.artifact_id, icon('file'), 'View artifact', icon('next'))
+  const fields = [reader, label('Giraffe ID', artifact.artifact_id), label('Perspective', title(artifact.perspective))]
+  if (artifact.attempt_id) fields.push(label('Attempt', artifact.attempt_id))
+  if (artifact.candidate_sha) fields.push(label('Commit', artifact.candidate_sha))
+  if (artifact.covered_outcomes?.length) fields.push(label('Covers', artifact.covered_outcomes.join(', ')))
+  fields.push(label('SHA-256', artifact.content_sha256))
+  return el('div', 'facts', ...fields)
+}
+
+function proof(artifact, run, state) {
+  const expanded = state.proof === artifact.artifact_id
+  const status = evidenceState(artifact, run.candidate_sha)
+  return el('div', 'proof', disclosure(button('proof-row', 'proof', artifact.artifact_id,
+    icon('file'), el('span', '', title(artifact.family)), badge(status), icon(expanded ? 'down' : 'arrow')), expanded),
+    expanded ? facts(artifact, state) : null)
+}
+
+function detail(node, state) {
+  const box = el('section', 'detail')
+  const name = id => state.run.nodes.find(n => n.id === id)?.name || title(id)
+  if (node.kind) box.append(label('Type', kinds[node.kind]?.[0] || title(node.kind)))
+  if (node.dependencies.length) box.append(label('Requires', node.dependencies.map(name).join(', ')))
+  if (node.id === 'BUILD' && state.run.nodes.some(n => n.id === 'SELF-REVIEW' && n.status === 'retired')) {
+    box.append(el('p', 'muted', 'Self review runs inside Build.'))
+  }
+  if (node.candidate_sha) box.append(label('Candidate', node.candidate_sha))
+  if (node.approved_at) box.append(label('Approved', when(node.approved_at)))
+  if (node.status === 'blocked' || node.status === 'failed') {
+    for (const reason of node.blocked_reasons) box.append(el('p', 'reason', reason))
+  }
+  if (!node.attempts.length) box.append(el('p', 'muted', 'No attempts recorded'))
+  for (const attempt of [...node.attempts].reverse()) {
+    const seq = attempt.start_seq ? '#' + attempt.start_seq + (attempt.done_seq ? ' – #' + attempt.done_seq : '') : ''
+    const prior = attempt.state === 'superseded' ? 'Earlier candidate · ' : ''
+    box.append(el('div', 'between attempt', 'Attempt ' + attempt.iteration + ' · ' + prior + title(attempt.result || attempt.state), el('code', 'muted', seq)),
+      el('code', 'identifier', attempt.attempt_id))
+    if (prior && attempt.candidate_sha) box.append(label('Candidate', short(attempt.candidate_sha)))
+    if (attempt.finished_at && !attempt.approved_at) box.append(label('Finished', when(attempt.finished_at)))
+    if (attempt.evidence_sha256) box.append(label('SHA-256', el('code', 'identifier', attempt.evidence_sha256)))
+  }
+  for (const item of node.artifacts) box.append(proof(item, state.run, state))
+  return box
+}
+
+function step(node, state) {
+  if (node.id === 'PUBLISH' && node.status === 'completed' && !state.draft) {
+    node = { ...node, status: state.preview ? 'simulated' : 'unconfirmed' }
+  }
+  const open = state.node === node.id
+  const eligible = node.status === 'runnable' && !state.run.steps.includes(node.id)
+  const mark = {completed: 'check', failed: 'close', waiting_for_answers: 'alert', paused: 'stop', cancelled: 'close'}[node.status]
+  const dot = el('span', 'dot ' + node.status, mark ? icon(mark) : null)
+  const heading = disclosure(button('step', 'step', node.id, dot, el('span', 'step-name', node.name || title(node.id)),
+    node.attempts.length > 1 ? el('span', 'count', '×' + node.attempts.length) : null,
+    el('span', 'stage-status ' + node.status, eligible ? 'Eligible' : names[node.status] || title(node.status)),
+    icon(open ? 'down' : 'arrow')), open)
+  const row = el('div', 'step-wrap' + (open ? ' selected' : ''), heading, open ? detail(node, state) : null)
+  row.dataset.id = node.id
+  return row
+}
+
+// Draw the declared dependencies between measured row centers. Long edges
+// have their own lanes so expanding an attempt doesn't break the graph.
+export function connect(root, run) {
+  for (const graph of root.querySelectorAll('.graph')) {
+    const rows = [...graph.querySelectorAll('.step-wrap')]
+    const center = row => row.offsetTop + row.firstElementChild.offsetHeight / 2
+    const edges = svg('svg', { class: 'edges', 'aria-hidden': true })
+    rows.forEach((row, end) => {
+      const node = run.nodes.find(n => n.id === row.dataset.id)
+      for (const dependency of node.dependencies) {
+        const start = rows.findIndex(r => r.dataset.id === dependency)
+        if (start < 0 || start >= end) continue
+        const y = center(rows[start]), bottom = center(row)
+        const side = end - start > 2 ? 5 : 13
+        const d = end === start + 1 ? 'M26 ' + y + 'V' + bottom :
+          'M26 ' + y + ' Q' + side + ' ' + y + ' ' + side + ' ' + (y + 14) +
+          ' V' + (bottom - 14) + ' Q' + side + ' ' + bottom + ' 26 ' + bottom
+        edges.append(svg('path', { d, class: node.status === 'blocked' ? 'pending' : 'traversed' }))
+      }
+    })
+    graph.querySelector('.edges')?.remove()
+    graph.prepend(edges)
+  }
+}
+
+function workflowGraph(state) {
+  const [steps, later] = groups(state.run)
+  // Old runs can still have a separate review attempt between Verify and Publish.
+  const review = later.find(n => n.id === 'SELF-REVIEW')
+  if (review && (review.status !== 'retired' || review.attempts.length || review.artifacts.length)) {
+    const index = steps.findIndex(n => n.id === 'PUBLISH')
+    steps.splice(index < 0 ? steps.length : index, 0, review)
+  }
+  const graph = el('div', 'graph', ...steps.map(node => step(node, state)))
+  const after = later.filter(node => node !== review)
+  if (!after.length) return graph
+  const open = state.later ?? (state.run.status === 'draft_pr' || state.run.terminal)
+  graph.append(disclosure(button('later', 'later', '', icon(open ? 'down' : 'arrow'),
+    'After Publish', el('span', 'count', after.length)), open))
+  if (open) {
+    graph.append(el('p', 'later-note muted', 'The runner stops at a draft PR. It won’t start these steps automatically.'),
+      ...after.map(node => step(node, state)))
+  }
+  return graph
+}
+
+function workflow(state) {
+  const root = el('div', 'workflow')
+  // Cancelled runs retain unanswered questions in the journal for audit.
+  const questions = state.run.cancel_requested || state.run.status === 'cancelled' ? [] : state.run.questions
+  for (const q of questions) {
+    const approval = q.kind === 'approval'
+    const action = approval ? 'approve' : 'answer'
+    const titleText = approval ? 'Approval required · ' + q.role : title(q.role) + ' needs an answer'
+    root.append(el('section', 'question', el('strong', '', titleText), el('p', '', q.text),
+      q.candidate_sha ? el('p', '', 'Candidate ', el('code', '', short(q.candidate_sha))) : null,
+      el('code', 'identifier', q.id),
+      !state.preview && !state.error && state.run.actions?.includes(action) ?
+        button('compact answer', action, q.id, approval ? 'Review approval' : 'Answer', icon('next')) : null))
+  }
+  root.append(workflowGraph(state))
+  return root
+}
+
+function evidence(state) {
+  const root = el('section', 'proofs')
+  for (const node of groups(state.run).flat()) {
+    if (!node.artifacts.length) continue
+    root.append(el('h3', '', node.name || title(node.id)), ...node.artifacts.map(item => proof(item, state.run, state)))
+  }
+  if (!root.children.length) root.append(el('p', 'hint', 'No evidence recorded yet.'))
+  return root
+}
+
+function gateRow(entry) {
+  const name = el('strong', '', entry.node)
+  const label = el('span', 'muted', entry.attempt)
+  const head = el('div', 'between attempt', name, label)
+  const start = entry.moment === 'Started' && !entry.lone
+  const status = start || entry.moment === entry.outcome ? '' : ' · ' + entry.outcome
+  const prior = entry.superseded && entry.outcome !== 'Superseded' ? ' · Earlier candidate' : ''
+  const tags = el('div', 'meta', entry.kind === 'approval' ? icon('approval') : null, entry.kindLabel + status + prior)
+  if (!start && !entry.superseded && ['Approved', 'Failed'].includes(entry.outcome)) tags.classList.add(entry.outcome.toLowerCase())
+  const row = el('div', 'event gate', head, tags)
+  if (entry.at != null) {
+    const time = stamp(entry.at, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', second: '2-digit' })
+    row.append(el('code', 'muted', entry.moment + ' ' + time))
+    row.title = time
+  }
+  return row
+}
+
+function activity({ run, draft }) {
+  const root = el('section', 'activity')
+  const entries = timeline(run)
+  if (!entries.length) root.append(el('p', 'hint', 'No events recorded yet.'))
+  for (const entry of entries) {
+    if (entry.gate) { root.append(gateRow(entry)); continue }
+    const time = stamp(entry.ts, { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false })
+    const row = el('div', 'event', el('code', 'muted', '#' + entry.seq), describe(entry, draft && run.publication), el('code', 'muted', time))
+    row.title = when(entry.ts)
+    root.append(row)
+  }
+  if (run.events.length < run.cursor) root.append(el('p', 'muted', 'Showing the latest ' + run.events.length + ' events'))
+  return root
+}
+
+function footer(run) {
+  const sync = run.storage
+  const mode = sync.mode === 'local' ? 'Local' : sync.failed ? 'Sync failed' : sync.synced ? 'Synced' : 'Sync pending'
+  const cost = money(run.charged_usd) + ' / ' + money(run.budget_usd)
+  return el('footer', '', el('div', 'between', el('span', '', 'Run budget'), el('code', '', cost)),
+    el('meter', 'budget'), run.reserved_usd ? el('div', '', 'Includes ' + money(run.reserved_usd) + ' reserved') : null,
+    el('div', 'between', el('code', 'run-id', run.run_id), mode))
+}
+
+export function inspect(state) {
+  const { run, tab } = state
+  const display = { ...state, draft: !state.preview && draftFor(run) }
+  const count = run.nodes.reduce((n, row) => n + row.artifacts.length, 0)
+  const nav = el('nav', '')
+  for (const name of ['Workflow', 'Evidence', 'Activity']) {
+    const btn = button('', 'tab', name, name, name === 'Evidence' ? el('span', 'count', count) : null)
+    btn.setAttribute('aria-pressed', String(tab === name))
+    nav.append(btn)
+  }
+  const body = tab === 'Workflow' ? workflow(display) : tab === 'Evidence' ? evidence(state) : activity(display)
+  const root = el('article', '', summary(display), nav, body, footer(run))
+  const meter = root.querySelector('meter')
+  meter.max = run.budget_usd
+  meter.value = run.charged_usd
+  meter.setAttribute('aria-label', 'Budget used including reservations')
+  return root
+}

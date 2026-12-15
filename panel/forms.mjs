@@ -1,0 +1,290 @@
+import { button, el, icon, money, short } from './view.mjs'
+import { title } from './model.mjs'
+import { adoptPrId, choices, endings, uuid } from './studio-model.mjs'
+import { select } from './studio-fields.mjs'
+import { pullRequest } from './pull-request.mjs'
+
+const demo = { github_repo: 'example/storefront', base: 'origin/main', pr_base: 'main',
+  runner: 'claude', model: 'sonnet', run_budget_usd: 25, store: 'local', checks: 2 }
+
+const actions = {
+  review: ['New run', 'Review run', 'Checking issue…'],
+  start: ['Review run', 'Start run', 'Starting…'],
+  answer: ['Answer question', 'Save answer', 'Saving…'],
+  approve: ['Review approval', 'Approve step', 'Approving…'],
+  cancel: ['Cancel this run?', 'Cancel run', 'Cancelling…'],
+  sync: ['Sync this run?', 'Sync now', 'Syncing…'],
+  resume: ['Resume this run?', 'Resume run', 'Resuming…']
+}
+
+const preferences = new Map()
+
+function preferenceFor(project, preview) {
+  if (!project?.workflows) return {}
+  const key = (preview ? 'example:' : 'workflow:') + project.github_repo
+  if (!preview && !preferences.has(key)) {
+    try { preferences.set(key, localStorage.getItem(key)) } catch { /* Use the panel session. */ }
+  }
+  return { key, preferred: preferences.get(key) }
+}
+
+export function prefer(form, checked, preview) {
+  if (form.pr || !form.workflow || form.workflow.id === adoptPrId) return
+  form.preferred = checked ? form.workflow.id : null
+  preferences.set(form.key, form.preferred)
+  if (!preview) {
+    try {
+      if (checked) localStorage.setItem(form.key, form.preferred)
+      else localStorage.removeItem(form.key)
+    } catch { /* Some Orca frames only support a session preference. */ }
+  }
+}
+
+export function newRun(state, text, selected, options = {}) {
+  const project = state.preview ? { ...demo, workflows: choices(state.samples) } : state.project
+  const preference = preferenceFor(project, state.preview)
+  const choicesHere = project?.workflows || []
+  const adopt = choicesHere.find(w => w.id === adoptPrId) || null
+  const nonPr = choicesHere.filter(w => w.id !== adoptPrId)
+  const preferredWorkflow = nonPr.find(w => w.id === preference.preferred) || nonPr[0] || choicesHere[0]
+  const resolvedText = text ?? (state.preview ? (selected === adoptPrId ? 'example/storefront#42' : 'DEMO-42') : '')
+  const pr = pullRequest(resolvedText)
+  const issueWorkflow = (options.issueWorkflow && nonPr.find(w => w.id === options.issueWorkflow)) ||
+    (selected && nonPr.find(w => w.id === selected)) || preferredWorkflow
+  const workflow = pr ? adopt : ((selected && choicesHere.find(w => w.id === selected)) || preferredWorkflow)
+  return { action: 'review', text: resolvedText, pr, project, workflow, issueWorkflow, ...preference }
+}
+
+function updateTarget(form) {
+  const previous = form.pr
+  form.pr = pullRequest(form.text)
+  if (!previous && form.pr) {
+    if (form.workflow && form.workflow.id !== adoptPrId) form.issueWorkflow = form.workflow
+    form.workflow = form.project?.workflows?.find(w => w.id === adoptPrId) || null
+  } else if (previous && !form.pr) {
+    form.workflow = form.issueWorkflow
+  }
+  return previous?.number !== form.pr?.number || previous?.repository !== form.pr?.repository
+}
+
+// Keep the input mounted so browser undo, selection and composition survive a change of target.
+export function updateEntry(state, field) {
+  const { form } = state
+  form.text = field.value
+  if (form.action === 'review' && updateTarget(form)) {
+    field.form.querySelector('.with-icon .icon').replaceWith(icon(form.pr ? 'pull' : 'issue'))
+    field.form.querySelector('.launch-details').replaceWith(launchDetails(form, state))
+  }
+  const next = field.form.querySelector('[type="submit"]')
+  if (next) next.disabled = entryBlocked(form)
+}
+
+function entryBlocked(form) {
+  return !form.text.trim() || !!(form.pr && form.project?.workflows && !form.workflow)
+}
+
+export function chooseWorkflow(form, id) {
+  if (form.pr && id !== adoptPrId) return
+  form.workflow = form.project.workflows.find(w => w.id === id)
+  form.error = null
+  if (form.workflow && form.workflow.id !== adoptPrId) form.issueWorkflow = form.workflow
+}
+
+export function runAction(state, action, value) {
+  const { run } = state
+  if (state.preview || !run?.actions?.includes(action) || state.error) return
+  const decision = ['answer', 'approve'].includes(action)
+  const question = decision ? run.questions.find(q => q.id === value) : null
+  if (decision && !question) return
+  return { action, question, text: '', id: run.run_id, revision: run.revision, ticket: run.ticket }
+}
+
+function input(form, answer) {
+  const field = el(answer ? 'textarea' : 'input', 'entry')
+  field.value = form.text
+  field.id = 'entry'
+  field.autocomplete = 'off'
+  field.maxLength = answer ? 16384 : 1024
+  field.disabled = !!form.busy
+  field.readOnly = !!(form.pending || form.blocked)
+  field.placeholder = answer ? 'Write your answer…' : 'GIR-123, Linear link, or #42'
+  if (!answer) field.spellcheck = false
+  const caption = el('label', 'caption', answer ? 'Your answer' : 'Issue or pull request')
+  caption.htmlFor = field.id
+  return el('div', 'input-group', caption, el('div', answer ? '' : 'with-icon', answer ? null : icon(form.pr ? 'pull' : 'issue'), field))
+}
+
+function pin(ref, sha) {
+  const code = sha ? el('code', 'sha', short(sha)) : null
+  if (code) code.title = sha
+  return el('span', 'pr-pin', ref ? el('code', '', ref) : null, code)
+}
+
+function target(project, sha, workflow, pr, typedPr) {
+  const account = project.runner === 'claude' ? 'Claude · ' + title(project.model) : 'Scripted'
+  const line = (label, content) => el('div', 'between', el('span', 'muted', label), content)
+  const commit = el('code', '', short(sha))
+  if (sha) commit.title = sha
+  const repo = pr?.repository || project.github_repo
+  const ref = pr ? el('div', 'ref', icon('pull'), el('code', '', 'PR #' + pr.number)) :
+    typedPr ? el('div', 'ref', icon('pull'), el('code', '', (typedPr.repository ? typedPr.repository + '#' : 'PR #') + typedPr.number)) :
+      el('div', 'ref', icon('branch'), el('code', '', project.base), sha ? commit : null)
+  return el('section', 'target',
+    el('div', 'repository', icon('repo'), el('strong', '', repo)),
+    ref,
+    el('div', 'details',
+      pr ? line('PR head', pin(pr.head_ref, pr.head_sha || sha)) : null,
+      pr ? line('Compare base', pin(pr.base_ref, pr.base_sha)) : null,
+      (!workflow || workflow.finish === 'PUBLISH') ? line('Draft into', el('code', '', project.pr_base)) : line('Stop after', title(workflow.finish)),
+      line('Runner', account), line('Run budget', el('code', '', money(project.run_budget_usd))),
+      workflow?.finish === 'PLAN' ? null : line('Checks', String(project.checks)), line('Storage', title(project.store))))
+}
+
+function chooser(form) {
+  const all = form.project.workflows
+  const items = form.pr ? all.filter(w => w.id === adoptPrId) : all
+  const picker = select('workflow', form.workflow?.id, items.map(w => [w.id, w.name + ' · ' + endings[w.finish]]))
+  picker.id = 'workflow'
+  picker.disabled = !!form.busy || !items.length
+  const label = el('label', 'caption', 'Workflow')
+  label.htmlFor = picker.id
+  const open = button('studio-link', 'studio', '', icon('studio'), 'Workflow Studio')
+  open.disabled = !!form.busy
+  const star = el('input', '')
+  star.type = 'checkbox'
+  star.id = 'preferred'
+  star.disabled = !!form.busy
+  star.checked = form.workflow?.id === form.preferred
+  const preferControl = !form.pr && form.workflow?.id !== adoptPrId && all.length > 1 ?
+    el('label', 'wf-prefer', star, 'Use by default for this repository') :
+    form.pr && items.length ? el('p', 'wf-help', 'Pull requests run with Adopt PR.') : null
+  const missing = !all.length ? el('p', 'notice failed', 'Could not load the workflow library.') :
+    form.pr && !items.length ? el('p', 'notice failed', 'Adopt PR is unavailable for this repository.') : null
+  return el('div', 'wf-chooser', el('div', 'between', label, open), picker, preferControl, missing)
+}
+
+function overview(workflow) {
+  const summary = el('summary', '', icon('flow'), el('strong', '', workflow.name),
+    el('span', 'muted', 'v' + workflow.version + ' · ' + workflow.steps.length + ' steps'), icon('down'))
+  const rows = workflow.steps.map(id => {
+    const node = workflow.nodes.find(n => n.id === id)
+    const settings = node || workflow.settings[id]
+    const note = [settings?.prompt, settings?.check, settings?.model, settings?.budget && money(settings.budget)].filter(Boolean).join(' · ')
+    return el('li', node ? 'added' : '', node?.name || title(id), note ? el('div', 'muted', note) : null)
+  })
+  const parents = workflow.lineage?.map(t => t.name + ' v' + t.version).join(' → ')
+  return el('details', 'wf-overview', summary, parents ? el('p', 'wf-help', 'Based on ' + parents) : null, el('ol', '', ...rows),
+    workflow.digest ? el('code', 'muted', 'Workflow ' + workflow.digest.slice(0, 12)) : null)
+}
+
+function launch(form, state) {
+  const review = form.plan
+  const section = el('div', 'launch')
+  if (!form.project) {
+    section.append(el('p', 'hint', 'In Settings → Plugins → Giraffe, set the executable and configuration file. Then return here to start a run.'))
+    return section
+  }
+  if (review) {
+    section.append(el('div', 'issue-preview', el('div', 'key', icon(review.pull_request ? 'pull' : 'issue'), review.ticket.id),
+      el('strong', '', review.ticket.title)))
+  } else section.append(input(form, false))
+  section.append(launchDetails(form, state))
+  return section
+}
+
+function launchDetails(form, state) {
+  const review = form.plan
+  const project = review?.project || form.project
+  const pr = review?.pull_request
+  const isPr = Boolean(pr || form.pr)
+  const section = el('div', 'launch-details')
+  if (!review && project.workflows) section.append(chooser(form))
+  if (review?.workflow) section.append(overview(review.workflow))
+  const selected = review?.workflow || form.workflow
+  section.append(target(project, review?.base_sha, selected, pr, !review ? form.pr : null))
+  if (state.preview) section.append(el('p', 'explain', 'Sample data only. Nothing will be launched.'))
+  else if (project.dry_run) section.append(el('p', 'explain', isPr ?
+    'Dry run only. You can review the pull request, but this configuration prevents a launch.' :
+    'Dry run only. You can review the issue, but this configuration prevents a launch.'))
+  else if (selected?.finish === 'VERIFY') section.append(el('p', 'explain', 'Build and verify locally. This can spend model budget. No push or draft PR.'))
+  else if (selected?.finish === 'PLAN') section.append(el('p', 'explain', isPr ?
+    'Review the pull request and write a takeover plan. This can spend model budget. No code changes or publication.' :
+    'Stop after planning. This can spend model budget. No implementation or publication.'))
+  else if (review) section.append(el('p', 'explain', 'Giraffe will run in the background. It can spend model budget, push a branch and open a draft PR.'))
+  else section.append(el('p', 'explain', isPr ?
+    'Review the pull request and pinned commits before starting.' :
+    'Review the issue and commit before starting.'))
+  return section
+}
+
+function change(form, run) {
+  const notes = {
+    approve: 'Approval applies to this step and its current inputs. You will still need to resume the run.',
+    answer: 'Giraffe will use this answer on resume. Leave out passwords and API keys.',
+    cancel: 'Giraffe will stop at the next safe point. The history and worktree will remain. A cancelled run cannot resume.',
+    resume: run.workflow && run.workflow.finish !== 'PUBLISH' ? 'Continue to ' + title(run.workflow.finish) + ' with the remaining budget. No push or draft PR.' :
+      'Continue from the last checkpoint. Giraffe can use the remaining budget, push a branch and open a draft PR.',
+    sync: 'Copy the local journal and evidence to the configured mirror. This leaves the workflow at its current step.'
+  }
+  const box = el('section', 'change', el('div', 'issue-preview', el('div', 'key', form.ticket.id, ' · ', short(form.id)),
+    el('strong', '', form.ticket.title)))
+  if (form.question) box.append(el('p', 'prompt', form.question.text))
+  if (form.action === 'answer') box.append(input(form, true))
+  if (form.action === 'approve') {
+    box.append(el('strong', '', form.question.role))
+    if (form.question.candidate_sha) box.append(el('p', 'explain', 'Candidate'), el('code', 'identifier', form.question.candidate_sha))
+    if (run.workflow) box.append(el('p', 'explain', run.workflow.name + ' · v' + run.workflow.version))
+  }
+  if (form.action === 'resume') box.append(el('p', 'prompt', money(run.charged_usd) + ' of ' + money(run.budget_usd) + ' used or reserved'))
+  box.append(el('p', 'explain', notes[form.action]))
+  return box
+}
+
+export function formView(state) {
+  const form = state.form
+  const isPr = Boolean(form.plan?.pull_request || form.pr)
+  const [heading, action, busyText] = actions[form.action]
+  const busy = form.action === 'review' && isPr ? 'Checking pull request…' : busyText
+  const root = el('form', 'controls')
+  const back = button('back', 'back', '', icon('back'), form.action === 'start' && !form.pending ? (isPr ? 'Edit pull request' : 'Edit issue') : 'Back')
+  back.disabled = !!form.busy
+  if (state.run || state.browse || form.action !== 'review') root.append(back)
+  root.append(el('h1', '', heading))
+  const creating = form.action === 'review' || form.action === 'start'
+  root.append(creating ? launch(form, state) : change(form, state.run))
+  if (form.error) {
+    const alert = el('div', 'notice failed', form.error)
+    alert.setAttribute('role', 'alert')
+    root.append(alert)
+  }
+  if (form.blocked || (creating && (!form.project || form.project.workflows?.length === 0))) {
+    root.append(button('secondary', form.action === 'start' ? 'back' : 'return', '',
+      form.action === 'start' ? 'Review again' : 'Refresh runs'))
+    return root
+  }
+  let text = form.pending ? 'Retry request' : action
+  if (state.preview && form.plan) text = 'Open sample run'
+  const next = el('button', 'primary' + (form.action === 'cancel' ? ' destructive' : ''),
+    form.busy ? busy : text, form.busy ? null : icon(form.action === 'review' ? 'next' : form.action === 'cancel' ? 'close' : 'check'))
+  next.type = 'submit'
+  next.disabled = !!form.busy || !!form.plan?.project.dry_run || (root.querySelector('#entry') && entryBlocked(form))
+  root.append(next)
+  if (form.pending && !form.busy) root.append(button('back', 'return', '', 'Check local runs'))
+  if (!state.run && !state.browse && form.action === 'review' && !form.busy) {
+    root.append(button('examples', 'switch', '', 'Explore sample runs', icon('arrow')))
+  }
+  return root
+}
+
+// Generate once per action. A transport failure retains the exact payload,
+// including the revision the operator saw. A fresh review gets a new ID.
+export function intent(form) {
+  if (form.pending) return form.pending
+  const workflow = form.plan?.workflow || form.workflow
+  if (form.action === 'review') return { issue: form.text.trim(), ...(workflow && { workflow_id: workflow.id }) }
+  if (form.action === 'start') return { issue: form.text.trim(), ...(workflow && { workflow_id: workflow.id }), fingerprint: form.plan.fingerprint, request_id: form.plan.request_id }
+  const request = { id: form.id, revision: form.revision, request_id: uuid() }
+  if (form.action === 'answer') Object.assign(request, { answer: form.text, question_id: form.question.id })
+  if (form.action === 'approve') request.question_id = form.question.id
+  return request
+}
