@@ -534,6 +534,16 @@ check = <<~'HTML'
       click('#refresh')
       await tick()
       assert($('.summary .unconfirmed') && !$('.summary .done'), 'terminal metadata cannot override unconfirmed evidence')
+      live = { ...live, terminal: true, status: 'delivered', revision: 40, publication: { ...publication, head_sha: live.candidate_sha },
+        completion: { message: 'Run complete: https://github.com/example/app/pull/37', pr_url: 'https://github.com/example/app/pull/37',
+          ticket: 'DEMO-99', model_calls: 12, cost_usd: 3.42, duration_seconds: 65, red_edges: 1, journal: '/runs/run.jsonl' } }
+      click('#refresh')
+      await tick()
+      assert($('.summary .delivered') && $('.completion').textContent.includes('Run complete: https://github.com/example/app/pull/37'),
+        'delivered run surfaces the completion message and PR URL')
+      assert($('.completion').textContent.includes('model calls 12') && $('.completion').textContent.includes('$3.42') &&
+        $('.completion').textContent.includes('/runs/run.jsonl'), 'completion shows stats and journal path')
+      fits()
 
       // GIR-76: Local vs Temper review, restored read-only evidence integrity badges, and sync error banners at 270px.
       const inspectedNodes = samples[1].nodes.map(node => {

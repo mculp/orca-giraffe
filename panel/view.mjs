@@ -167,6 +167,22 @@ function syncNotice(storage) {
   return box
 }
 
+function completionNotice(completion) {
+  const stats = completion.stats || completion
+  const parts = [
+    stats.ticket ? 'ticket ' + stats.ticket : null,
+    stats.model_calls != null ? 'model calls ' + stats.model_calls : null,
+    stats.cost_usd != null ? 'cost ' + money(stats.cost_usd) : null,
+    stats.duration_seconds != null ? stats.duration_seconds + 's' : null,
+    stats.red_edges != null ? 'red edges ' + stats.red_edges : null
+  ].filter(Boolean)
+  const box = el('div', 'notice success completion', el('strong', '', completion.message || 'Run complete'))
+  if (completion.pr_url) box.append(el('div', 'completion-url', completion.pr_url))
+  if (parts.length) box.append(el('div', 'muted', parts.join(' · ')))
+  if (completion.journal) box.append(el('code', 'identifier completion-journal', completion.journal))
+  return box
+}
+
 function summary({ run, preview, error, draft }) {
   const disabled = preview || error
   let status = run.terminal && !['delivered', 'verified', 'planned', 'unconfirmed'].includes(run.status) ? 'done' : run.status
@@ -208,6 +224,7 @@ function summary({ run, preview, error, draft }) {
   else if (status === 'unconfirmed') header.append(el('div', 'notice failed', 'No matching draft PR record for this commit.'))
   else if (status === 'planned') header.append(el('div', 'notice success', 'Plan ready. This workflow stops before Build.'))
   else if (status === 'verified') header.append(el('div', 'notice success', 'Verified locally. No branch pushed or draft PR opened.'))
+  if (status === 'delivered' && run.completion) header.append(completionNotice(run.completion))
   const readOnly = inspectionNotice(run.inspection)
   if (readOnly) header.append(readOnly)
   const syncAlert = syncNotice(run.storage)

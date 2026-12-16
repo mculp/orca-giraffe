@@ -243,6 +243,8 @@ select.entry { min-width: 0; text-overflow: ellipsis; cursor: pointer }
 .wf-overview li div { font-size: 11px; font-weight: 400; white-space: pre-wrap }
 .wf-version, .pr-meta { margin-top: 5px }
 .notice.success { border-color: color-mix(in srgb, var(--green) 22%, var(--bg)); background: color-mix(in srgb, var(--green) 5%, var(--bg)) }
+.completion-url, .completion-journal { overflow-wrap: anywhere; word-break: break-word; user-select: text }
+.completion-journal { margin-top: 4px }
 .verified, .planned { color: var(--green) }
 
 /* Graph edits and the approval gate. Long text wraps inside the panel width. */
