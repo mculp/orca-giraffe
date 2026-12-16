@@ -72,7 +72,7 @@ check = <<~'HTML'
       assert($('.build-review').textContent.includes('Review in Build'), 'show the Build review separately')
       assert(getComputedStyle($('.detail')).color === getComputedStyle(document.body).color, 'expanded details use the normal text color')
       click('.proof-row')
-      assert($('.facts').textContent.includes('SHA-256'), 'evidence details')
+      assert($('.facts').textContent.includes('SHA-256'), 'artifact details')
       assert(!calls.includes('runs.artifact'), 'expanding metadata must not load content')
       click('.view-artifact')
       await tick()
@@ -90,8 +90,8 @@ check = <<~'HTML'
       await closeReader()
       assert(!$('dialog') && $('.detail .facts') && !document.body.textContent.includes(summary), 'return to the same step')
       fits()
-      click('[data-value="Evidence"]')
-      assert(document.querySelectorAll('.proof-row').length === 8, 'all evidence')
+      click('[data-value="Artifacts"]')
+      assert(document.querySelectorAll('.proof-row').length === 8, 'all artifacts')
       click('.proof-row')
       mismatch = true
       click('.view-artifact')
@@ -100,7 +100,7 @@ check = <<~'HTML'
       mismatch = false
       click('dialog [data-action="retry"]')
       await tick()
-      assert($('.reader-page') && reads[2].artifact_id === run.nodes[0].artifacts[0].artifact_id, 'retry from Evidence')
+      assert($('.reader-page') && reads[2].artifact_id === run.nodes[0].artifacts[0].artifact_id, 'retry from Artifacts')
       await closeReader()
       postpone = true
       click('.view-artifact')
@@ -125,6 +125,7 @@ check = <<~'HTML'
       await tick()
       click('[data-value="Workflow"]')
       assert(!$('.question') && $('.summary .paused'), 'same cursor, newer metadata')
+      assert(!$('.summary .badge.stopped') && $('.pause-guide:not(.stopped-guide)'), 'an ordinary pause stays gold and gets paused instructions')
       phase = 'cancelled'
       click('#refresh')
       await tick()
@@ -307,7 +308,7 @@ check = <<~'HTML'
       assert($('.summary').textContent.includes('PR-42') && $('.summary .planned'), 'PR preview opens planned PR graph')
       assert($('.summary').textContent.includes('Adopt PR') && !$('#content').textContent.includes('DEMO-42'), 'PR graph has no stale DEMO-42')
       assert(!$('[data-id="BUILD"]') && !$('[data-id="PUBLISH"]') && !$('.later') && !$('.publication'), 'PR graph stops at Plan without Publish')
-      click('[data-value="Evidence"]')
+      click('[data-value="Artifacts"]')
       assert($('.proofs').textContent.includes('Investigation report') && $('.proofs').textContent.includes('Implementation plan'), 'PR graph includes findings and takeover plan')
       fits()
       assert(calls.length === before, 'preview cannot change a live template')
@@ -333,6 +334,39 @@ check = <<~'HTML'
       action('discard')
       assert(calls.length === before, 'blank preview workflow never writes')
       click('[data-action="back"]')
+
+      // AIE-2289/2288/2287: stopped sample, red stopped state and Artifacts tab.
+      click('#browse')
+      click('[data-value="preview-39"]')
+      const stoppedBadge = $('.summary .badge.stopped')
+      assert(stoppedBadge && stoppedBadge.textContent.includes('Stopped') && stoppedBadge.querySelector('.icon'), 'stopped sample has a stopped badge with an icon')
+      assert(!$('.summary .badge.paused'), 'a stopped run is not shown as an ordinary pause')
+      const redProbe = document.createElement('span')
+      redProbe.className = 'failed'
+      document.body.append(redProbe)
+      const redColor = getComputedStyle(redProbe).color
+      redProbe.remove()
+      assert(getComputedStyle(stoppedBadge).color === redColor, 'stopped header badge uses the red stop color')
+      const buildRow = $('[data-id="BUILD"]')
+      assert(buildRow.classList.contains('stopped') && buildRow.querySelector('.stage-status.stopped').textContent.includes('Stopped') &&
+        buildRow.querySelector('.stage-status.stopped .icon') && buildRow.querySelector('.dot.stopped .icon'),
+        'affected BUILD row shows stopped with an icon')
+      assert(getComputedStyle(buildRow.querySelector('.stage-status.stopped')).color === redColor, 'affected row stopped label is red')
+      const stoppedGuide = $('.pause-guide.stopped-guide')
+      assert(stoppedGuide && stoppedGuide.textContent.includes('Stopped at fix-round limit') && stoppedGuide.textContent.includes('What happened') &&
+        stoppedGuide.textContent.includes('BUILD reached its fix-round limit; the writer remains open for inspection'), 'stopped guide explains what happened')
+      assert(stoppedGuide.textContent.includes('Why') && stoppedGuide.textContent.includes('How to fix and resume') &&
+        stoppedGuide.textContent.includes('Resume') && stoppedGuide.textContent.includes('cancel this run and start a fresh run') &&
+        stoppedGuide.textContent.includes('nothing is cleared'), 'stopped guide explains why, how to fix and resume, and preserves evidence')
+      const tabLabels = [...document.querySelectorAll('nav button')].map(button => button.dataset.value)
+      assert(tabLabels.includes('Artifacts') && !tabLabels.includes('Evidence'), 'artifact tab uses the artifact name')
+      click('.pause-guide [data-action="tab"][data-value="Artifacts"]')
+      assert($('nav [data-value="Artifacts"]').getAttribute('aria-pressed') === 'true' &&
+        document.querySelectorAll('.proofs .proof-row').length === 6, 'stopped run keeps its artifacts')
+      click('[data-value="Workflow"]')
+      click('.pause-guide [data-action="tab"][data-value="Activity"]')
+      assert($('.activity') && $('nav [data-value="Activity"]').getAttribute('aria-pressed') === 'true', 'guide links to the activity timeline')
+      fits()
 
       let project = { github_repo: 'example/app', base: 'origin/main', pr_base: 'main', model: 'sonnet', runner: 'claude',
         run_budget_usd: 25, store: 'local', backend: 'local', destination: 'This machine', checks: 2 }
@@ -593,11 +627,45 @@ check = <<~'HTML'
       assert($('footer .storage-meta').textContent.includes('Temper · +your-team/giraffe-runs'), 'show storage backend and destination in footer')
       assert($('footer').textContent.includes('Access denied'), 'show sync error label in footer')
       fits()
-      click('[data-value="Evidence"]')
+      click('[data-value="Artifacts"]')
       assert($('.proof .badge.verified'), 'show verified integrity badge')
       assert($('.proof.mismatch .badge.mismatch') && $('.proof.mismatch .facts').textContent.includes('Actual SHA-256'), 'auto-expand mismatch with actual sha256')
       assert(!$('.proof.mismatch .view-artifact'), 'hide View artifact on mismatching blob')
       assert($('.proof.missing .badge.missing') && !$('.proof.missing .view-artifact'), 'show missing integrity badge and hide View artifact')
+      fits()
+
+      // AIE-2288/2289: live stopped run shows failed check output and links to its review artifact.
+      const failedExcerpt = 'FAILED lib/a.rb:2 expected 3 got 2'
+      const reviewArtifact = { artifact_id: '11111111-1111-4111-8111-111111111111', family: 'self_review', status: 'current',
+        candidate_sha: run.candidate_sha, content_sha256: 'a'.repeat(64), perspective: 'independent_review', preview_available: true }
+      const stoppedNodes = [
+        { id: 'BUILD', status: 'paused', run_state: 'running', reason: 'attempt in progress', dependencies: [],
+          attempts: [{ attempt_id: 'build-open', iteration: 2, state: 'open', start_seq: 10, done_seq: null }],
+          blocked_reasons: [], artifacts: [reviewArtifact], review_evidence: [reviewArtifact] },
+        { id: 'VERIFY', status: 'failed', run_state: 'failed', reason: 'Sandi failed', dependencies: ['BUILD'], attempts: [],
+          artifacts: [], blocked_reasons: ['Sandi failed'],
+          report: { tool: 'Sandi', version: '1.0', resolved_inputs: {}, warnings: [],
+            required_checks: [{ label: 'Sandi', exit_code: 1 }],
+            evidence: { counts: {}, regressed: ['lib/a.rb'], excerpt: failedExcerpt } } }
+      ]
+      live = { ...samples[0], run_id: launched, ticket, status: 'paused', terminal: false,
+        error: 'BUILD reached its fix-round limit; the writer remains open for inspection', actions: ['resume', 'cancel'], revision: 70,
+        questions: [], storage: { mode: 'local' }, inspection: null, workflow: null, candidate_sha: run.candidate_sha,
+        steps: ['BUILD', 'VERIFY'], nodes: stoppedNodes }
+      click('#refresh')
+      await tick()
+      click('[data-value="Workflow"]')
+      const liveGuide = $('.pause-guide.stopped-guide')
+      assert(liveGuide && liveGuide.textContent.includes('Failing checks: Sandi') &&
+        liveGuide.textContent.includes('Regressed files: lib/a.rb') && liveGuide.textContent.includes(failedExcerpt) &&
+        liveGuide.textContent.includes('Self review'), 'live stopped guide names failing checks, excerpt and review artifact')
+      assert($('.summary .badge.stopped .icon') && $('[data-id="BUILD"] .stage-status.stopped').textContent.includes('Stopped') &&
+        $('[data-id="VERIFY"] .stage-status.failed'), 'live stopped run shows stopped header and affected row')
+      click('.pause-guide [data-action="locate-artifact"]')
+      assert($('nav [data-value="Artifacts"]').getAttribute('aria-pressed') === 'true' &&
+        document.querySelectorAll('.proofs .proof-row').length === 1 && $('.proofs .facts').textContent.includes('SHA-256'),
+        'review artifact link opens and expands the artifact')
+      click('[data-value="Workflow"]')
       fits()
 
       click('#new')

@@ -240,3 +240,68 @@ export function loops(run) {
       evidence: node.blocked_reasons?.[0] || stateOf(node, run).reason || 'Failed',
       sha: node.candidate_sha || node.artifacts?.find(a => a.candidate_sha)?.candidate_sha || null }))
 }
+
+// Core records an ordinary pause as status "paused" with no error. A run that
+// stopped because its fix-round limit (or another error) was reached is also
+// status "paused", but carries the recorded error. The error text distinguishes
+// the fix-round limit from other stops; the red stopped state itself comes from
+// the status and error fields, not the wording of the message.
+export function stopInfo(run) {
+  if (!run) return null
+  const error = typeof run.error === 'string' ? run.error.trim() : ''
+  if (run.status === 'paused' && error) {
+    const fixLimit = /fix[- ]round limit|round limit/i.test(error)
+    return { paused: true, stopped: true, fixLimit, title: fixLimit ? 'Stopped at fix-round limit' : 'Stopped', error }
+  }
+  if (run.status === 'paused') return { paused: true, stopped: false, fixLimit: false, title: 'Paused', error: '' }
+  return null
+}
+
+// What an operator needs to debug a paused or stopped run: the recorded reason,
+// any failing checks or output excerpts already present in the snapshot, and
+// links to the artifacts and activity that can hold more detail.
+export function debugInfo(run) {
+  const stop = stopInfo(run)
+  if (!stop) return null
+  const nodes = run.nodes || []
+  const reasons = []
+  const seen = new Set()
+  const add = (label, text) => {
+    if (typeof text !== 'string') return
+    const value = text.trim()
+    if (!value || seen.has(label + '\0' + value)) return
+    seen.add(label + '\0' + value)
+    reasons.push({ label, text: value })
+  }
+  for (const node of nodes) {
+    if (!node || isRetired(node)) continue
+    const name = node.name || title(node.id)
+    const failed = node.status === 'failed' || node.status === 'changes_requested' || stateOf(node, run).state === 'failed'
+    const report = toolReport(node)
+    const failing = report ? report.required.filter(row => !row.ok) : []
+    if (report && (failed || failing.length || report.warnings.length || report.fallback)) {
+      if (failing.length) add('Failing checks', failing.map(row => row.label).join(', '))
+      if (report.fallback) add('Fallback', report.fallback.label + ' · ' + report.fallback.action)
+      for (const warning of report.warnings) add('Warning', warning)
+      if (report.evidence && (failed || failing.length)) {
+        if (report.evidence.regressed.length) add('Regressed files', report.evidence.regressed.join(', '))
+        if (report.evidence.excerpt) add('Output excerpt', report.evidence.excerpt)
+      }
+    }
+    if (failed && Array.isArray(node.blocked_reasons)) {
+      for (const reason of node.blocked_reasons) {
+        if (typeof reason === 'string' && reason.trim() && reason.trim() !== stop.error) add(name + ' failed', reason)
+      }
+    }
+  }
+  const artifacts = []
+  for (const node of nodes) {
+    if (!node || isRetired(node)) continue
+    for (const item of node.artifacts || []) artifacts.push({ item, node: node.name || title(node.id) })
+  }
+  const reviews = artifacts.filter(({ item }) => item.family === 'self_review').map(({ item }) => item)
+  const affected = stop.stopped ? nodes.filter(node => node && !isRetired(node) && node.status === 'paused')
+    .map(node => ({ id: node.id, name: node.name || title(node.id) })) : []
+  return { ...stop, affected, reasons, reviews, artifactCount: artifacts.length,
+    primaryReview: reviews.length ? reviews[reviews.length - 1] : null }
+}

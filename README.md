@@ -1,6 +1,6 @@
 # orca-giraffe
 
-Orca desktop plugin for Giraffe workflows, run controls, and run evidence.
+Orca desktop plugin for Giraffe workflows, run controls, and run artifacts.
 
 ## Install
 

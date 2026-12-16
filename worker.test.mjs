@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import * as worker from './worker.mjs'
-import { buildReview, evidenceState, groups, loops, mergeRun } from './panel/model.mjs'
+import { buildReview, debugInfo, evidenceState, groups, loops, mergeRun, stopInfo } from './panel/model.mjs'
 import { pullRequest } from './panel/pull-request.mjs'
 import { entry, layout, sampleLibrary, saveSample } from './panel/studio-model.mjs'
 import { samples } from './panel/sample.mjs'
@@ -140,6 +140,48 @@ test('a failed post-publication step is shown as a loop back to Build', () => {
   const [loop] = loops({ ...samples[1], nodes })
   assert.equal(loop.id, 'CI-WATCH')
   assert.equal(loop.evidence, 'lint job failed')
+})
+
+test('a paused run stopped at the fix-round limit is distinct from an ordinary pause', () => {
+  const paused = { status: 'paused', error: null, nodes: [], steps: [] }
+  assert.deepEqual(stopInfo(paused), { paused: true, stopped: false, fixLimit: false, title: 'Paused', error: '' })
+  const fix = stopInfo({ ...paused, error: 'BUILD reached its fix-round limit; the writer remains open for inspection' })
+  assert.equal(fix.stopped, true)
+  assert.equal(fix.fixLimit, true)
+  assert.equal(fix.title, 'Stopped at fix-round limit')
+  const other = stopInfo({ ...paused, error: 'checkout paused: this project does not allow executable post-checkout hooks.' })
+  assert.equal(other.stopped, true)
+  assert.equal(other.fixLimit, false)
+  assert.equal(other.title, 'Stopped')
+  assert.equal(stopInfo({ status: 'waiting_for_answers', error: null }), null)
+})
+
+test('a stopped run gathers failing checks, output excerpts and review artifacts for debugging', () => {
+  const run = {
+    status: 'paused', error: 'BUILD reached its fix-round limit; the writer remains open for inspection', candidate_sha: 'abc123',
+    steps: ['BUILD', 'VERIFY'],
+    nodes: [
+      { id: 'BUILD', status: 'paused', run_state: 'running', reason: 'attempt in progress', dependencies: [], attempts: [], blocked_reasons: [],
+        artifacts: [{ artifact_id: 'rev-1', family: 'self_review', status: 'current', candidate_sha: 'abc123', content_sha256: 'a'.repeat(64) }] },
+      { id: 'VERIFY', status: 'failed', run_state: 'failed', dependencies: [], attempts: [], artifacts: [], blocked_reasons: ['Sandi failed'],
+        report: { tool: 'Sandi', version: '1', resolved_inputs: {}, warnings: ['capability_unenforced'],
+          required_checks: [{ label: 'Sandi', exit_code: 1 }],
+          evidence: { counts: { 'lib/a.rb': { current: 2, baseline: 0 } }, regressed: ['lib/a.rb'], excerpt: 'FAILED lib/a.rb:2' } } }
+    ]
+  }
+  const info = debugInfo(run)
+  assert.equal(info.stopped, true)
+  assert.deepEqual(info.affected, [{ id: 'BUILD', name: 'Build' }])
+  assert.equal(info.primaryReview.artifact_id, 'rev-1')
+  assert.equal(info.artifactCount, 1)
+  assert.deepEqual(info.reasons.map(row => row.label),
+    ['Failing checks', 'Warning', 'Regressed files', 'Output excerpt', 'Verify failed'])
+  assert.equal(info.reasons[0].text, 'Sandi')
+  assert.equal(info.reasons[3].text, 'FAILED lib/a.rb:2')
+  const guide = debugInfo({ status: 'paused', error: null, nodes: [] })
+  assert.equal(guide.stopped, false)
+  assert.equal(guide.title, 'Paused')
+  assert.equal(debugInfo({ status: 'verified', nodes: [] }), null)
 })
 
 // The repository smoke test supplies a real, disposable directory and Ruby.

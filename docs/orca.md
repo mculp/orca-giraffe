@@ -19,7 +19,7 @@ Only start PRs you trust: checkout hooks and required repository checks can run
 code from the PR.
 
 Giraffe creates an isolated branch at the reviewed head and stops at **Plan**.
-In **Evidence**, open the investigation report for findings and the implementation
+In **Artifacts**, open the investigation report for findings and the implementation
 and test plans for what to change or verify. The triage brief records both commits.
 To take over locally, use the `worktree` directory under `runs_dir/<run ID>`.
 Giraffe does not edit the PR, post a review, push commits or open another PR.
@@ -50,12 +50,12 @@ the status update without pushing again.
 
 ## Read an artifact
 
-Open a step in **Workflow** or find it in **Evidence**. Expand the record
+Open a step in **Workflow** or find it in **Artifacts**. Expand the record
 and select **View artifact**. Check the attempt, commit and status before
 using a result. You can read invalidated and superseded evidence from
 earlier attempts. **Back** or **Esc** returns to the selected record.
 
-**Read** groups the evidence and shows unmet acceptance criteria first.
+**Read** groups the artifact fields and shows unmet acceptance criteria first.
 **JSON** shows the same filtered fields in their recorded order. A Giraffe
 ID identifies one entry in the run’s artifact journal. A Temper mirror has
 its own IDs. This reader always uses the local journal, including for a
@@ -196,6 +196,14 @@ checks and the local Giraffe preset.
 
 ![Sample workflow waiting for a human check](orca-preview.png)
 
+A stopped run shows its red stopped state and debugging instructions on the
+run header and affected step. The **Artifacts** tab keeps the paused run's
+recorded artifacts available.
+
+![Stopped run with red stopped state and debug instructions](orca-stopped.png)
+
+![Artifacts tab on a paused run](orca-artifacts.png)
+
 - **Answer** saves one response. Leave out credentials. Answer every open
   question, then select **Resume** and confirm to continue. Saving an answer
   alone cannot spend model budget. The form holds your draft while open.
@@ -229,10 +237,10 @@ checks and the local Giraffe preset.
   never shown or stored. See [storage](https://github.com/mculp/giraffe-rb/blob/main/docs/running.md#choosing-local-or-temper-storage).
 - **Restored runs** from Temper open read-only without the original machine's
   repository or worktree, show an inspection banner, and expose no mutating
-  buttons (`Resume`, `Cancel`, `Sync`). Evidence re-checks each artifact's
-  SHA-256 digest and byte size per artifact without wiping out the tab, flagging
-  tampered (`Mismatch`), missing (`Missing`), or uncopied binary (`Not stored
-  here`) artifacts and never showing them as valid.
+  buttons (`Resume`, `Cancel`, `Sync`). **Artifacts** re-checks each
+  artifact's SHA-256 digest and byte size per artifact without wiping out the
+  tab, flagging tampered (`Mismatch`), missing (`Missing`), or uncopied binary
+  (`Not stored here`) artifacts and never showing them as valid.
 - Giraffe computes the available actions and checks the run revision on every
   change. If a form is stale, copy any text you need, refresh and review the
   latest state. Runs with incompatible settings remain available for inspection.
@@ -242,7 +250,15 @@ checks and the local Giraffe preset.
   show remaining steps under **Out of this run's scope**, with reasons.
   Failed and skipped steps have their own sections. Build review appears
   with Build evidence. A PR head mismatch pauses the run before outside effects.
-- **Evidence** shows hashes, origins and the candidate each record covers.
+- **Stopped and paused runs**: A run stopped at the fix-round limit (or another
+  recorded error) shows a red **Stopped** badge and red stopped step with an
+  alert icon, never color alone. An ordinary pause stays gold. The guide below
+  the header says what happened and why, lists failing checks or output excerpts
+  and review artifacts, and links to **Artifacts** and **Activity**. It explains
+  how to inspect the worktree, fix code or configuration and **Resume**, or
+  cancel and start a fresh run when the frozen configuration must change.
+  Resuming keeps the journal, worktree and artifacts.
+- **Artifacts** shows hashes, origins and the candidate each record covers.
   Earlier results are marked stale. Select [View artifact](#read-an-artifact)
   to read a filtered preview. Live refresh pauses during the read and resumes
   when you go back.
