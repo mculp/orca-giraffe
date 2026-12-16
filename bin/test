@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+core=$(cd "${1:?usage: bin/test /path/to/giraffe-rb}" && pwd)
+cd "$(dirname "$0")/.."
+revision=$(<core-revision)
+if ! [[ "$revision" =~ ^[0-9a-f]{40}$ ]] || ! git -C "$core" cat-file -e "$revision^{commit}"; then
+  echo "Fetch the giraffe-rb commit in core-revision before running these checks." >&2
+  exit 1
+fi
+
+# Assemble the combined distribution without modifying either checkout.
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+git -C "$core" archive "$revision" | tar -xf - -C "$work"
+mkdir -p "$work/plugins/giraffe"
+cp -R orca-plugin.json worker.mjs worker.test.mjs bridge.mjs panel "$work/plugins/giraffe/"
+cp scripts/orca_preview.mjs "$work/scripts/"
+cp tests/* "$work/tests/"
+
+cd "$work"
+bash tests/gem_test.sh
+bash tests/workflow_activity_test.sh
+bash tests/orca_panel_test.sh
+bash tests/orca_test.sh
