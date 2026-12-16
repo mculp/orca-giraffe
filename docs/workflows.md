@@ -372,6 +372,10 @@ shows it as information. Drift is read-only: it never alters the running
 project, the scheduler or any child. To use the changed graph, review and
 launch a new project run.
 
+## Build step preference
+
+Write the fewest specs before production changes. Each spec is an outcome a caller observes: given this input or state, when the caller does this, they see this result. Name it after the outcome, not a method or constant, and assert on what the caller sees (a returned value, a raised error, a rendered string, a changed record), never on how the code is built; expected values are literals a person can read. For each scenario, list the realistic ways its behavior could break and write the fewest examples that fail for all of them: edge cases of one behavior become rows in a shared fixture seen by one assertion on the exact whole result, not new examples. Before adding a second assertion or example for a behavior, or a fixture row, name the break it catches that nothing already written catches; with none, leave it out. Reuse existing spec files, setup, factories, fixtures, data and helpers before creating new ones. When an action changes a record, assert the fields the scenario changes, plus a field it must leave alone only when wiping that field is a plausible bug. A spec that would pass if the names it calls existed but the behavior were wrong pins a name, not an outcome; rewrite it around the outcome. A change with no observable outcome needs no new spec; record why.
+
 ## Build step standard
 
 Waiting on CI and waiting for humans to review code are the two biggest bottlenecks in the SDLC at Wrapbook. Follow these standards to get work into production as fast as possible:
