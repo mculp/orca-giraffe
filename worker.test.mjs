@@ -264,6 +264,7 @@ test('workflow authoring never accepts executable content or client paths', asyn
   const template = { id: 'preset', settings: {}, nodes: [] }
   await assert.rejects(send('workflows', { path: '/other' }))
   await assert.rejects(send('validate_workflow', { template: { ...template, nodes: [{ command: ['echo'] }] } }))
+  await assert.rejects(send('validate_workflow', { template: { ...template, project_mode: 'other' } }))
   await assert.rejects(send('validate_workflow', { template: { ...template, settings: { TRIAGE: { tools: ['Bash'] } } } }))
   await assert.rejects(send('save_workflow', { template }))
   await assert.rejects(send('review', { workflow_id: '../other', issue: 'GIR-1' }))
