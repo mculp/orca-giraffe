@@ -3,7 +3,9 @@ export const names = {
   waiting_for_answers: 'Needs input', draft_pr: 'Draft PR', active: 'Running', runnable: 'Ready',
   completed: 'Passed', blocked: 'Blocked', paused: 'Paused', cancelled: 'Cancelled', retired: 'Retired',
   running: 'Running', queued: 'Queued', failed: 'Failed', current: 'Current', invalidated: 'Invalidated',
-  superseded: 'Superseded', previous: 'Earlier commit', done: 'Done'
+  mismatch: 'Mismatch', missing: 'Missing', unavailable: 'Not stored here', sqlite: 'SQLite',
+  superseded: 'Superseded', previous: 'Earlier commit', done: 'Done', delivered: 'Delivered', skipped: 'Skipped',
+  changes_requested: 'Changes requested', ChangesRequested: 'Changes requested'
 }
 
 export function title(value) {
@@ -45,7 +47,55 @@ export function describe(event, publication) {
   }
 }
 
-const gateKinds = { approval: 'Approval', question: 'Question', review: 'Review', check: 'Check' }
+const gateKinds = { approval: 'Approval', question: 'Question', review: 'Review', check: 'Check', tool: 'Tool' }
+
+const fallbacks = {
+  selection_empty: 'The selector chose no tests',
+  selection_invalid: 'The selector result was invalid',
+  selection_unavailable: 'The selector was unavailable',
+  selection_stale: 'The selection was made for an earlier candidate'
+}
+
+function commandText(value) {
+  if (typeof value === 'string') return value
+  return Array.isArray(value) ? value.filter(part => typeof part === 'string').join(' ') : ''
+}
+
+function countText(value) {
+  if (value && typeof value === 'object' && !Array.isArray(value)) {
+    return Object.entries(value).map(([key, item]) => key + ' ' + String(item)).join(', ')
+  }
+  return String(value)
+}
+
+// What a reviewer reads for one tool node: only whitelisted report fields, as plain text rows.
+// A fallback is never shown as plain success, and a run count is never silently zero.
+export function toolReport(node) {
+  const report = node?.report
+  if (!report || typeof report !== 'object') return null
+  const text = value => (typeof value === 'string' ? value : '')
+  const selection = report.selection || null
+  const selected = (selection?.selected || []).map(row => ({ path: text(row.path), reason: text(row.reason) || 'No reason given' }))
+  const ran = Array.isArray(selection?.ran) ? selection.ran.filter(item => typeof item === 'string') : []
+  const code = text(selection?.reason_code || report.reason_code)
+  return {
+    tool: text(report.tool || node.tool), version: text(report.tool_version),
+    inputs: Object.entries(report.resolved_inputs || {}).map(([name, value]) => [name, Array.isArray(value) ? value.join(', ') : String(value)]),
+    warnings: (Array.isArray(report.warnings) ? report.warnings : []).filter(item => typeof item === 'string'),
+    selected, ran, ranNote: selection && !ran.length ? 'No tests ran. This is not a pass.' : '',
+    fallback: code ? { code, label: fallbacks[code] || code.replaceAll('_', ' '), action: text(selection?.action) || 'The step stopped' } : null,
+    required: (report.required_checks || []).map(row => {
+      const label = text(row.label) || commandText(row.command)
+      return { label, command: label, ok: row.exit_code === 0 }
+    }),
+    evidence: report.evidence ? {
+      counts: Object.entries(report.evidence.counts || {}).map(([name, value]) => [name, countText(value)]),
+      regressed: (report.evidence.regressed || []).filter(item => typeof item === 'string'),
+      excerpt: text(report.evidence.excerpt)
+    } : null,
+    repair: text(report.repair) || (report.evidence ? 'Fix the regressed files, then recheck on the changed candidate. The tool runs again on every new candidate.' : '')
+  }
+}
 const passedResults = ['passed', 'pass', 'completed', 'success', 'succeeded']
 const failedResults = ['failed', 'fail', 'failure', 'rejected', 'error']
 
@@ -66,6 +116,7 @@ function outcome(kind, attempt, approved) {
   const result = String(attempt.result ?? '').toLowerCase()
   if (approved) return 'Approved'
   if (state === 'superseded') return 'Superseded'
+  if (state === 'changes_requested' || result === 'changesrequested' || result === 'changes_requested') return 'Changes requested'
   if (state === 'failed' || failedResults.includes(result)) return 'Failed'
   if (['paused', 'waiting_for_answers', 'cancelled'].includes(state)) return names[state]
   if (kind === 'question' && state === 'completed') return 'Answered'
@@ -92,16 +143,19 @@ export function timeline(run) {
       const number = Number.isFinite(attempt.iteration) ? attempt.iteration : index + 1
       const start = instant(attempt.started_at), finish = instant(attempt.finished_at)
       const decided = node.kind === 'approval' && instant(attempt.approved_at)
+      const result = outcome(node.kind, attempt, Boolean(decided))
+      const actor = node.kind === 'approval' && typeof attempt.actor === 'string' && attempt.actor.trim() ? attempt.actor.trim() : undefined
+      const note = node.kind === 'approval' && typeof attempt.note === 'string' && attempt.note.trim() ? attempt.note.trim() : undefined
       const base = {
         gate: true, node: name, kind: node.kind, kindLabel: gateKinds[node.kind],
         attempt: 'Attempt ' + number, superseded: attempt.state === 'superseded',
-        outcome: outcome(node.kind, attempt, Boolean(decided))
+        outcome: result, ...(actor ? { actor } : {}), ...(note ? { note } : {})
       }
       const rank = { number, index, order }
       const rows = []
       if (start) rows.push({ moment: 'Started', time: start, finish: 0 })
       if (decided) rows.push({ moment: 'Approved', time: decided, finish: 1 })
-      else if (finish) rows.push({ moment: 'Finished', time: finish, finish: 1 })
+      else if (finish) rows.push({ moment: result === 'Changes requested' ? 'Changes requested' : 'Finished', time: finish, finish: 1 })
       if (!rows.length) return undated.push({ ...base, ...rank })
       for (const row of rows) {
         dated.push({ at: row.time, rank: { ...rank, finish: row.finish }, entry: {
@@ -139,7 +193,50 @@ export function mergeRun(previous, next) {
   return { ...next, events }
 }
 
+export const states = {
+  completed: 'Passed', failed: 'Failed', running: 'Running', pending: 'Pending',
+  out_of_scope: 'Out of scope', skipped: 'Skipped'
+}
+const running = ['active', 'waiting_for_answers', 'paused', 'cancelled', 'changes_requested']
+
+export const isRetired = node => node.retired === true || node.status === 'retired'
+
+// Where a node stands in this run. The worker supplies run_state and a reason.
+// An older snapshot without them falls back to the node's own status.
+export function stateOf(node, run) {
+  if (node.run_state) return { state: node.run_state, reason: node.reason || node.skip?.reason || '' }
+  if (node.status === 'skipped') return { state: 'skipped', reason: node.skip?.reason || '' }
+  if (node.status === 'completed' || node.status === 'failed') return { state: node.status, reason: '' }
+  if (running.includes(node.status)) return { state: 'running', reason: '' }
+  if (!run.steps.includes(node.id)) return { state: 'out_of_scope', reason: 'This run ends before ' + title(node.id) }
+  return { state: 'pending', reason: node.blocked_reasons?.[0] || '' }
+}
+
+// Every node but a retired one lands in exactly one list. Retired legacy
+// nodes appear in none of them. Build's own review is read from review().
 export function groups(run) {
-  const primary = run.steps.map(id => run.nodes.find(n => n.id === id)).filter(Boolean)
-  return [primary, run.nodes.filter(n => !run.steps.includes(n.id))]
+  const out = { completed: [], failed: [], running: [], pending: [], out_of_scope: [], skipped: [] }
+  for (const node of run.nodes) {
+    if (isRetired(node)) continue
+    const { state } = stateOf(node, run)
+    out[Object.hasOwn(out, state) ? state : 'pending'].push(node)
+  }
+  return out
+}
+
+// The review done inside Build, apart from any legacy node.
+export function buildReview(run) {
+  const build = run.nodes.find(node => node.id === 'BUILD')
+  const items = build?.review_evidence || build?.artifacts?.filter(a => a.family === 'self_review') || []
+  return items
+}
+
+const redSources = ['VERIFY', 'CI-WATCH', 'BOT-FEEDBACK', 'VALIDATE', 'REVIEW-APP']
+
+// Steps whose red result sent the run back to Build, with their failure evidence.
+export function loops(run) {
+  return run.nodes.filter(node => redSources.includes(node.id) && stateOf(node, run).state === 'failed')
+    .map(node => ({ id: node.id, name: node.name || title(node.id),
+      evidence: node.blocked_reasons?.[0] || stateOf(node, run).reason || 'Failed',
+      sha: node.candidate_sha || node.artifacts?.find(a => a.candidate_sha)?.candidate_sha || null }))
 }

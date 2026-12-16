@@ -154,7 +154,8 @@ requirements](https://github.com/mculp/giraffe-rb/blob/main/docs/running.md#conf
 Use **Workflow Studio** to build and save a template. Select the settings
 icon to name a copy, choose its parent and set **Stop after**. For local
 development choose **Local verification**. Choose **Plan only** for a plan
-without implementation. **Draft PR** enables publication after verification.
+without implementation. **Deliver through CI and review** is the default.
+**Draft PR** is a built-in option that ends after opening the draft.
 The plus beside a step inserts a node immediately before it. Select an existing
 step to inspect its dependencies or change its model, instructions and budget
 where supported.
@@ -179,8 +180,8 @@ for inheritance, portable templates, trusted checks and the local Giraffe preset
    `origin/main` is out of date. Hover over the short commit to see the full SHA.
 3. **Start run** reads the issue and target again. Changes to the ticket, workflow,
    configuration or commit require a fresh review. A dry-run configuration prevents
-   launch. Any real model call can spend budget. Only the **Draft PR** workflow
-   ending permits publication. Giraffe reads the ticket without editing it.
+   launch. Any real model call can spend budget. **Draft PR** and **Deliver
+   through CI and review** can publish. Giraffe reads the ticket without editing it.
 4. The panel opens the accepted run by ID. It keeps running if you close the
    sidebar. The execution host must stay on. If confirmation is lost, choose
    **Retry request** to reuse the same request ID or **Check local runs** to
@@ -194,30 +195,56 @@ for inheritance, portable templates, trusted checks and the local Giraffe preset
 - **Answer** saves one response. Leave out credentials. Answer every open
   question, then select **Resume** and confirm to continue. Saving an answer
   alone cannot spend model budget. The form holds your draft while open.
-- **Review approval** shows the request, pinned workflow version and candidate
-  commit when applicable. **Approve step** records your decision. **Resume**
-  is a separate action. To decline, leave the run waiting or cancel it.
-  Editing a template only affects future runs.
+- **Review approval** shows the exact verified commit, the diff summary and
+  verification digest/evidence the controller recorded (missing items are said to be
+  missing). **Approve step** records your decision for that candidate and gate.
+  **Request changes** records `ChangesRequested` with an optional note and keeps
+  publication blocked. **Resume** is a separate action. Editing a template only
+  affects future runs.
+- **Add a step before Publish** (the dashed connection above Publish, shown
+  while Publish has not started) lists every node type with what it requires,
+  what it can do and, when unavailable, why. Choose Human Approval, or type
+  “Add a Human Approval gate before Publish”. Both routes show the same path
+  through `Human Approval → Publish`, labelled **Proposed (not
+  enforced)**. Only after you confirm and the engine records the revision does
+  the panel show **Accepted (enforced)**. If Publish already started, the panel
+  says it is **too late**, no gate was added and the run is not protected.
 - **Cancel run** asks for confirmation and stops an active writer at its next
   safe point. Cancellation keeps the journal and worktree. A cancelled run
   cannot resume. Publication cannot be undone from the panel.
 - **Sync** appears for idle mirrored runs. It retries the configured mirror
   without advancing the workflow. Local-only runs have no mirror to sync.
+  A failed sync displays a redacted banner and footer status for
+  `missing_context`, `access_denied` or `incomplete_sync`, never a complete run.
+  Retrying keeps progress, adds no duplicates and is refused if the writer's
+  destination differs from the one frozen at run start.
+- **Storage** in Review, New Run and the run footer shows the effective store,
+  backend and destination from `giraffe.json`, read-only (`Backend: Local` /
+  `This machine` for local runs, never `Temper`). Local runs need no Temper
+  login and make no Temper requests. Credentials and private host paths are
+  never shown or stored. See [storage](https://github.com/mculp/giraffe-rb/blob/main/docs/running.md#choosing-local-or-temper-storage).
+- **Restored runs** from Temper open read-only without the original machine's
+  repository or worktree, show an inspection banner, and expose no mutating
+  buttons (`Resume`, `Cancel`, `Sync`). Evidence re-checks each artifact's
+  SHA-256 digest and byte size per artifact without wiping out the tab, flagging
+  tampered (`Mismatch`), missing (`Missing`), or uncopied binary (`Not stored
+  here`) artifacts and never showing them as valid.
 - Giraffe computes the available actions and checks the run revision on every
   change. If a form is stale, copy any text you need, refresh and review the
   latest state. Runs with incompatible settings remain available for inspection.
-- **Workflow** shows dependencies, attempts and blockers. The default
-  graph expands **After Publish** when a draft PR is recorded. **Eligible**
-  means prerequisites have been met. The Ruby runner currently stops at
-  the draft and leaves these steps unstarted. **Done** requires fresh CI,
-  bot feedback and PR description evidence. Validation and review app checks
-  depend on the work. Build includes self review. Older runs with a separate
-  self review retain its history.
-- **Evidence** shows hashes, origins and which candidate each record covers.
-  Select [View artifact](#read-an-artifact) to read a filtered preview.
-  Live refresh pauses during the read and resumes when you go back.
+- **Workflow** shows dependencies, attempts and blockers on one graph.
+  The default run advances from Publish through CI Watch, Bot Feedback,
+  Validate, Review App, Desc Sync and Done. **Draft PR** and earlier endings
+  show remaining steps under **Out of this run's scope**, with reasons.
+  Failed and skipped steps have their own sections. Build review appears
+  with Build evidence. A PR head mismatch pauses the run before outside effects.
+- **Evidence** shows hashes, origins and the candidate each record covers.
+  Earlier results are marked stale. Select [View artifact](#read-an-artifact)
+  to read a filtered preview. Live refresh pauses during the read and resumes
+  when you go back.
 - **Activity** shows the latest 100 numbered coordinator events alongside
-  attempts on added steps. Check, review and decision rows have timestamps
+  attempts on added steps. Edges back to Build show their reason and finding ID.
+  Check, review and decision rows have timestamps
   and attempt numbers when available. Older attempts without a time appear
   last. Superseded decisions remain visible as history.
 - The budget includes outstanding reservations. Local reads normally refresh

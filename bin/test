@@ -15,7 +15,6 @@ trap 'rm -rf "$work"' EXIT
 git -C "$core" archive "$revision" | tar -xf - -C "$work"
 mkdir -p "$work/plugins/giraffe"
 cp -R orca-plugin.json worker.mjs worker.test.mjs bridge.mjs panel "$work/plugins/giraffe/"
-cp docs/orca.md docs/orca-*.png docs/workflows.md "$work/docs/"
 cp scripts/orca_preview.mjs "$work/scripts/"
 cp tests/* "$work/tests/"
 

@@ -1,6 +1,6 @@
 import { adoptPrId, copy, duplicate, entry, isBuiltin, kinds, layout, saveSample, scopes, stages, uuid } from './studio-model.mjs'
 import { drawStudio, wire } from './studio-view.mjs'
-import { optionsFrom } from './studio-fields.mjs'
+import { optionsFrom, toolFrom } from './studio-fields.mjs'
 
 export class Studio {
   constructor(root, { host, preview, library, id, repository, returnLabel, close }) {
@@ -121,7 +121,7 @@ export class Studio {
 
   get readOnly() { return this.draft?.id === adoptPrId }
 
-  writable() { return this.draft.id === 'default' ? duplicate(this.draft) : copy(this.draft) }
+  writable() { return isBuiltin(this.draft) ? duplicate(this.draft) : copy(this.draft) }
 
   action(name, value) {
     this.error = null
@@ -181,6 +181,7 @@ export class Studio {
     const before = this.target || this.plan.finish
     const node = { id: 'w-' + uuid(), kind, name: label, before, after: [] }
     if (kind === 'check') node.check = this.library.catalog.checks[0]
+    else if (kind === 'tool') Object.assign(node, { tool: this.library.catalog.tools[0].label, inputs: {}, name: this.library.catalog.tools[0].label })
     else node.prompt = prompt
     this.selected = null
     this.locked = false
@@ -193,13 +194,13 @@ export class Studio {
     this.selected = id
     const node = this.plan.nodes.find(n => n.id === id)
     if (!node) return this.show('core')
-    this.locked = isBuiltin(this.draft.id) || !this.draft.nodes.some(n => n.id === id)
+    this.locked = isBuiltin(this.draft) || !this.draft.nodes.some(n => n.id === id)
     this.editing = copy(node)
     this.show('node')
   }
 
   updateFields(input) {
-    if (!['before', 'scope', 'parent', 'finish'].includes(input.name)) return
+    if (!['before', 'scope', 'parent', 'finish', 'tool'].includes(input.name)) return
     const data = new FormData(input.form)
     this.error = null
     if (this.mode === 'meta') {
@@ -210,7 +211,8 @@ export class Studio {
       const limit = entry(this.library, this.editing.parent).plan.finish
       if (!stages(this.library.catalog, limit).includes(finish)) this.editing.finish = limit
     } else {
-      this.editing = { ...this.readNode(data), after: [] }
+      const next = this.readNode(data)
+      this.editing = input.name === 'tool' ? { ...next, name: next.tool, inputs: {} } : { ...next, after: [] }
     }
     drawStudio(this)
     this.root.querySelector('[name=' + input.name + ']')?.focus()
@@ -219,6 +221,13 @@ export class Studio {
   readNode(data) {
     const { id, kind } = this.editing
     const base = { id, kind, name: data.get('name').trim(), before: data.get('before'), after: data.getAll('after') }
+    if (kind === 'tool') {
+      const tool = toolFrom(data, this.library.catalog)
+      // A typed link also orders the nodes when both sit before the same step.
+      const linked = Object.values(tool.inputs).map(binding => binding.from?.node).filter(Boolean)
+        .filter(source => this.plan.nodes.some(n => n.id === source && n.before === base.before))
+      return { ...base, after: [...new Set([...base.after, ...linked])], ...tool }
+    }
     return kind === 'check' ? { ...base, check: data.get('check') } : { ...base, ...optionsFrom(data) }
   }
 
@@ -240,7 +249,7 @@ export class Studio {
     }
     if (this.locked) return
     const node = this.readNode(data)
-    if (!node.name || (!node.prompt && node.kind !== 'check')) return this.errorMessage('Enter a node name and instructions.')
+    if (!node.name || (!node.prompt && !['check', 'tool'].includes(node.kind))) return this.errorMessage('Enter a node name and instructions.')
     if (!this.selected) next.nodes.push(node)
     else next.nodes = next.nodes.map(n => n.id === node.id ? node : n)
     this.change(next, node.id)

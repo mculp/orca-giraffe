@@ -1,5 +1,8 @@
-import { describe, draftFor, evidenceState, groups, names, timeline, title } from './model.mjs'
+import { buildReview, describe, draftFor, evidenceState, groups, loops, names, stateOf, states, timeline, title, toolReport } from './model.mjs'
 import { kinds } from './studio-model.mjs'
+import { canEdit, connection, editView } from './gate.mjs'
+import { breadcrumb, childrenView } from './project-view.mjs'
+import { isParent } from './project-model.mjs'
 
 const paths = {
   studio: 'M3 3h7v6H3zM14 15h7v6h-7zM6.5 9v6a3 3 0 0 0 3 3H14M14 6h7m-3.5-3.5v7',
@@ -142,9 +145,31 @@ function publication(draft) {
   return box
 }
 
+function inspectionNotice(inspection) {
+  if (!inspection?.read_only) return null
+  const repo = inspection.repository === 'available' ? 'Repository available' : 'Repository unavailable'
+  const tree = inspection.worktree === 'available' ? 'Worktree available' : 'Worktree unavailable'
+  return el('div', 'notice inspection',
+    el('strong', '', 'Restored run · Read-only'),
+    el('div', 'muted', repo + ' · ' + tree + '. Actions are disabled here.'))
+}
+
+function syncNotice(storage) {
+  if (!storage || storage.mode === 'local' || (!storage.failed && !storage.error_code)) return null
+  const copy = {
+    missing_context: ['Sync failed · Missing context', 'The configured Temper context was not found. Check giraffe.json and retry Sync.'],
+    access_denied: ['Sync failed · Access denied', 'Access to this Temper context was denied. Check your login and permissions, then retry Sync.'],
+    incomplete_sync: ['Sync incomplete', 'Some records have not reached the mirror yet. Retry Sync to continue without duplicates.']
+  }
+  const [heading, detail] = copy[storage.error_code] || copy.incomplete_sync
+  const box = el('div', 'notice failed sync-error', el('strong', '', heading), el('div', 'muted', detail))
+  box.setAttribute('role', 'alert')
+  return box
+}
+
 function summary({ run, preview, error, draft }) {
   const disabled = preview || error
-  let status = run.terminal && !['verified', 'planned', 'unconfirmed'].includes(run.status) ? 'done' : run.status
+  let status = run.terminal && !['delivered', 'verified', 'planned', 'unconfirmed'].includes(run.status) ? 'done' : run.status
   if (status === 'draft_pr' && !draft) status = preview ? 'simulated' : 'unconfirmed'
   const header = el('section', 'summary',
     el('div', 'between', button('ticket', 'browse', '', run.ticket.id, icon('down')), badge(status)),
@@ -183,10 +208,14 @@ function summary({ run, preview, error, draft }) {
   else if (status === 'unconfirmed') header.append(el('div', 'notice failed', 'No matching draft PR record for this commit.'))
   else if (status === 'planned') header.append(el('div', 'notice success', 'Plan ready. This workflow stops before Build.'))
   else if (status === 'verified') header.append(el('div', 'notice success', 'Verified locally. No branch pushed or draft PR opened.'))
+  const readOnly = inspectionNotice(run.inspection)
+  if (readOnly) header.append(readOnly)
+  const syncAlert = syncNotice(run.storage)
+  if (syncAlert) header.append(syncAlert)
   if (run.error) header.append(el('div', status === 'cancelled' ? 'notice' : 'notice failed', run.error))
   if (run.cancel_requested && status !== 'cancelled') header.append(el('div', 'notice', 'Cancellation requested'))
   const controls = el('div', 'run-actions')
-  for (const [action, text] of [['resume', 'Resume'], ['sync', 'Sync'], ['cancel', 'Cancel run']]) {
+  for (const [action, text] of [['project_tick', 'Advance schedule'], ['resume', 'Resume'], ['sync', 'Sync'], ['cancel', 'Cancel run']]) {
     if (!run.actions?.includes(action) || disabled) continue
     controls.append(button('compact ' + action, action, '', text))
   }
@@ -195,22 +224,38 @@ function summary({ run, preview, error, draft }) {
 }
 
 function facts(artifact, state) {
+  const integrity = artifact.integrity?.state
+  const unverified = integrity === 'mismatch' || integrity === 'missing' || integrity === 'unavailable'
   const reader = state.preview ? el('p', 'muted', 'Sample metadata only') :
-    button('compact view-artifact', 'artifact', artifact.artifact_id, icon('file'), 'View artifact', icon('next'))
+    artifact.preview_available === false || unverified ? null :
+      button('compact view-artifact', 'artifact', artifact.artifact_id, icon('file'), 'View artifact', icon('next'))
   const fields = [reader, label('Giraffe ID', artifact.artifact_id), label('Perspective', title(artifact.perspective))]
   if (artifact.attempt_id) fields.push(label('Attempt', artifact.attempt_id))
   if (artifact.candidate_sha) fields.push(label('Commit', artifact.candidate_sha))
   if (artifact.covered_outcomes?.length) fields.push(label('Covers', artifact.covered_outcomes.join(', ')))
   fields.push(label('SHA-256', artifact.content_sha256))
+  if (artifact.integrity?.run_id) fields.push(label('Run', artifact.integrity.run_id))
+  if (integrity === 'verified') fields.push(label('Integrity', 'Verified: stored content matches the recorded SHA-256'))
+  if (integrity === 'mismatch') {
+    fields.push(label('Integrity', el('span', 'integrity-bad', 'Mismatch: stored content does not match the recorded SHA-256')))
+    if (artifact.integrity.actual_sha256) fields.push(label('Actual SHA-256', artifact.integrity.actual_sha256))
+  }
+  if (integrity === 'missing') fields.push(label('Integrity', el('span', 'integrity-bad', 'Missing: stored artifact file is missing')))
+  if (integrity === 'unavailable') fields.push(label('Integrity', 'Content stays on the original machine; only its SHA-256 was kept'))
   return el('div', 'facts', ...fields)
 }
 
 function proof(artifact, run, state) {
   const expanded = state.proof === artifact.artifact_id
-  const status = evidenceState(artifact, run.candidate_sha)
-  return el('div', 'proof', disclosure(button('proof-row', 'proof', artifact.artifact_id,
-    icon('file'), el('span', '', title(artifact.family)), badge(status), icon(expanded ? 'down' : 'arrow')), expanded),
-    expanded ? facts(artifact, state) : null)
+  // A mismatching or missing artifact is never shown as valid, whatever its recorded status.
+  const integrity = artifact.integrity?.state
+  const bad = integrity === 'mismatch' || integrity === 'missing'
+  const recorded = evidenceState(artifact, run.candidate_sha)
+  const status = bad || integrity === 'unavailable' ? integrity :
+    (integrity === 'verified' && recorded === 'current' ? 'verified' : recorded)
+  return el('div', 'proof' + (bad ? ' ' + integrity : ''), disclosure(button('proof-row', 'proof', artifact.artifact_id,
+    icon('file'), el('span', '', title(artifact.family)), badge(status), icon(expanded ? 'down' : 'arrow')), expanded || bad),
+    expanded || bad ? facts(artifact, state) : null)
 }
 
 function detail(node, state) {
@@ -223,21 +268,73 @@ function detail(node, state) {
   }
   if (node.candidate_sha) box.append(label('Candidate', node.candidate_sha))
   if (node.approved_at) box.append(label('Approved', when(node.approved_at)))
-  if (node.status === 'blocked' || node.status === 'failed') {
+  if (['blocked', 'failed', 'changes_requested'].includes(node.status)) {
     for (const reason of node.blocked_reasons) box.append(el('p', 'reason', reason))
   }
   if (!node.attempts.length) box.append(el('p', 'muted', 'No attempts recorded'))
   for (const attempt of [...node.attempts].reverse()) {
     const seq = attempt.start_seq ? '#' + attempt.start_seq + (attempt.done_seq ? ' – #' + attempt.done_seq : '') : ''
     const prior = attempt.state === 'superseded' ? 'Earlier candidate · ' : ''
-    box.append(el('div', 'between attempt', 'Attempt ' + attempt.iteration + ' · ' + prior + title(attempt.result || attempt.state), el('code', 'muted', seq)),
+    const verdict = names[attempt.result] || names[attempt.state] || title(attempt.result || attempt.state)
+    box.append(el('div', 'between attempt', 'Attempt ' + attempt.iteration + ' · ' + prior + verdict, el('code', 'muted', seq)),
       el('code', 'identifier', attempt.attempt_id))
+    if (attempt.actor) box.append(label('By', attempt.actor))
+    if (attempt.note) box.append(label('Note', attempt.note))
     if (prior && attempt.candidate_sha) box.append(label('Candidate', short(attempt.candidate_sha)))
     if (attempt.finished_at && !attempt.approved_at) box.append(label('Finished', when(attempt.finished_at)))
     if (attempt.evidence_sha256) box.append(label('SHA-256', el('code', 'identifier', attempt.evidence_sha256)))
   }
   for (const item of node.artifacts) box.append(proof(item, state.run, state))
+  const report = toolReport(node)
+  if (report) box.append(reportView(report))
   return box
+}
+
+const list = (items, empty) => items.length ? el('ul', 'tool-list', ...items.map(item => el('li', '', ...item))) : el('p', 'muted', empty)
+
+// The tool, what it chose and why, what ran, the required checks and any evidence. All values are text nodes.
+function reportView(report) {
+  const box = el('div', 'tool-report', label('Tool', report.tool + (report.version ? ' · v' + report.version : '')))
+  for (const [name, value] of report.inputs) box.append(label('Input · ' + name, value))
+  for (const warning of report.warnings) box.append(el('p', 'reason failed', warning))
+  if (report.fallback) {
+    box.append(el('p', 'reason failed', report.fallback.label + '. Action taken: ' + report.fallback.action + '.'))
+  }
+  if (report.selected.length) {
+    box.append(el('strong', 'tool-head', 'Selected'), list(report.selected.map(row => [el('code', '', row.path), ' · ' + row.reason]), ''))
+  }
+  if (report.ran.length || report.ranNote) {
+    box.append(el('strong', 'tool-head', 'Ran'), list(report.ran.map(item => [el('code', '', item)]), report.ranNote))
+  }
+  if (report.required.length) {
+    box.append(el('strong', 'tool-head', 'Required checks'),
+      list(report.required.map(row => [el('code', '', row.command), row.ok ? ' · Passed' : ' · Failed']), ''))
+  }
+  if (report.evidence) {
+    box.append(el('strong', 'tool-head', 'Evidence'))
+    for (const [name, value] of report.evidence.counts) box.append(label(name.includes('/') ? name : title(name), value))
+    if (report.evidence.regressed.length) box.append(label('Regressed files', report.evidence.regressed.join(', ')))
+    if (report.evidence.excerpt) box.append(el('pre', 'tool-excerpt', report.evidence.excerpt))
+  }
+  if (report.repair) box.append(el('p', 'wf-note', report.repair))
+  return box
+}
+
+// Each result names the head it belongs to. A result for an earlier head is
+// marked stale and is never offered as current evidence.
+function results(node, run) {
+  const list = (node.artifacts || []).filter(a => a.candidate_sha && (node.id !== 'BUILD' || a.family !== 'self_review'))
+  if (!list.length) return null
+  return el('div', 'results', ...list.map(a => {
+    const bad = a.integrity?.state === 'mismatch' || a.integrity?.state === 'missing'
+    const stale = a.stale === true || a.status === 'invalidated' || a.status === 'superseded' ||
+      Boolean(run.candidate_sha && a.candidate_sha !== run.candidate_sha)
+    const sha = el('code', 'sha', short(a.candidate_sha))
+    sha.title = a.candidate_sha
+    return el('span', 'result' + (bad ? ' bad' : stale ? ' stale' : ''), title(a.family), ' @ ', sha,
+      bad ? el('span', 'stale-mark ' + a.integrity.state, names[a.integrity.state]) :
+        stale ? el('span', 'stale-mark', 'Stale') : null)
+  }))
 }
 
 function step(node, state) {
@@ -245,14 +342,17 @@ function step(node, state) {
     node = { ...node, status: state.preview ? 'simulated' : 'unconfirmed' }
   }
   const open = state.node === node.id
-  const eligible = node.status === 'runnable' && !state.run.steps.includes(node.id)
-  const mark = {completed: 'check', failed: 'close', waiting_for_answers: 'alert', paused: 'stop', cancelled: 'close'}[node.status]
-  const dot = el('span', 'dot ' + node.status, mark ? icon(mark) : null)
+  const { state: place, reason } = stateOf(node, state.run)
+  const mark = {completed: 'check', failed: 'close', changes_requested: 'close', waiting_for_answers: 'alert', paused: 'stop', cancelled: 'close'}[node.status]
+  const dot = el('span', 'dot ' + node.status + (place === 'completed' ? '' : ' ' + place), mark ? icon(mark) : null)
+  const label = ['skipped', 'out_of_scope'].includes(place) ? states[place] : (names[node.status] || title(node.status))
   const heading = disclosure(button('step', 'step', node.id, dot, el('span', 'step-name', node.name || title(node.id)),
     node.attempts.length > 1 ? el('span', 'count', '×' + node.attempts.length) : null,
-    el('span', 'stage-status ' + node.status, eligible ? 'Eligible' : names[node.status] || title(node.status)),
+    el('span', 'stage-status ' + place + ' ' + node.status, label),
     icon(open ? 'down' : 'arrow')), open)
-  const row = el('div', 'step-wrap' + (open ? ' selected' : ''), heading, open ? detail(node, state) : null)
+  const note = ['skipped', 'out_of_scope', 'pending'].includes(place) && reason ? el('p', 'reason', reason) : null
+  const row = el('div', 'step-wrap ' + place + (open ? ' selected' : ''), heading, note, results(node, state.run),
+    open ? detail(node, state) : null)
   row.dataset.id = node.id
   return row
 }
@@ -268,13 +368,14 @@ export function connect(root, run) {
       const node = run.nodes.find(n => n.id === row.dataset.id)
       for (const dependency of node.dependencies) {
         const start = rows.findIndex(r => r.dataset.id === dependency)
-        if (start < 0 || start >= end) continue
-        const y = center(rows[start]), bottom = center(row)
-        const side = end - start > 2 ? 5 : 13
-        const d = end === start + 1 ? 'M26 ' + y + 'V' + bottom :
+        if (start < 0 || start === end) continue
+        const [y, bottom] = [center(rows[start]), center(row)].sort((a, b) => a - b)
+        const distance = Math.abs(end - start)
+        const side = distance > 2 ? 5 : 13
+        const d = distance === 1 ? 'M26 ' + y + 'V' + bottom :
           'M26 ' + y + ' Q' + side + ' ' + y + ' ' + side + ' ' + (y + 14) +
           ' V' + (bottom - 14) + ' Q' + side + ' ' + bottom + ' 26 ' + bottom
-        edges.append(svg('path', { d, class: node.status === 'blocked' ? 'pending' : 'traversed' }))
+        edges.append(svg('path', { d, class: ['completed', 'failed', 'active'].includes(node.status) ? 'traversed' : 'pending' }))
       }
     })
     graph.querySelector('.edges')?.remove()
@@ -282,29 +383,10 @@ export function connect(root, run) {
   }
 }
 
-function workflowGraph(state) {
-  const [steps, later] = groups(state.run)
-  // Old runs can still have a separate review attempt between Verify and Publish.
-  const review = later.find(n => n.id === 'SELF-REVIEW')
-  if (review && (review.status !== 'retired' || review.attempts.length || review.artifacts.length)) {
-    const index = steps.findIndex(n => n.id === 'PUBLISH')
-    steps.splice(index < 0 ? steps.length : index, 0, review)
-  }
-  const graph = el('div', 'graph', ...steps.map(node => step(node, state)))
-  const after = later.filter(node => node !== review)
-  if (!after.length) return graph
-  const open = state.later ?? (state.run.status === 'draft_pr' || state.run.terminal)
-  graph.append(disclosure(button('later', 'later', '', icon(open ? 'down' : 'arrow'),
-    'After Publish', el('span', 'count', after.length)), open))
-  if (open) {
-    graph.append(el('p', 'later-note muted', 'The runner stops at a draft PR. It won’t start these steps automatically.'),
-      ...after.map(node => step(node, state)))
-  }
-  return graph
-}
-
 function workflow(state) {
+  const buckets = groups(state.run)
   const root = el('div', 'workflow')
+  if (state.edit) root.append(editView(state))
   // Cancelled runs retain unanswered questions in the journal for audit.
   const questions = state.run.cancel_requested || state.run.status === 'cancelled' ? [] : state.run.questions
   for (const q of questions) {
@@ -313,17 +395,51 @@ function workflow(state) {
     const titleText = approval ? 'Approval required · ' + q.role : title(q.role) + ' needs an answer'
     root.append(el('section', 'question', el('strong', '', titleText), el('p', '', q.text),
       q.candidate_sha ? el('p', '', 'Candidate ', el('code', '', short(q.candidate_sha))) : null,
+      approval ? el('p', 'muted', 'Not approved. Publication stays blocked until you approve.') : null,
       el('code', 'identifier', q.id),
       !state.preview && !state.error && state.run.actions?.includes(action) ?
         button('compact answer', action, q.id, approval ? 'Review approval' : 'Answer', icon('next')) : null))
   }
-  root.append(workflowGraph(state))
+  const run = state.run
+  for (const loop of loops(run)) {
+    root.append(el('section', 'notice loop', el('strong', '', loop.name + ' failed · back to Build'),
+      el('p', 'reason', loop.evidence),
+      loop.sha ? el('p', 'reason', 'Head ', el('code', 'sha', short(loop.sha))) : null))
+  }
+  const mismatch = run.pr_mismatch
+  if (mismatch) {
+    root.append(el('section', 'notice loop', el('strong', '', 'Pull request does not match · stopped'),
+      el('p', 'reason', mismatch.reason || mismatch.problems?.join('; ') || 'No outside action was taken.'),
+      mismatch.expected_sha ? el('p', 'reason', 'Expected ', el('code', 'sha', short(mismatch.expected_sha)),
+        mismatch.live_head_sha ? ' · found ' : null,
+        mismatch.live_head_sha ? el('code', 'sha', short(mismatch.live_head_sha)) : null) : null))
+  }
+  const gated = !state.edit && canEdit(state)
+  const graph = el('div', 'graph')
+  const sections = [['completed', 'Done'], ['failed', 'Failed'], ['running', 'Running now'], ['pending', 'Pending'],
+    ['out_of_scope', 'Out of this run’s scope'], ['skipped', 'Skipped']]
+  for (const [key, label] of sections) {
+    if (!buckets[key].length) continue
+    graph.append(el('h3', 'group ' + key, label, el('span', 'muted', buckets[key].length)),
+      ...buckets[key].flatMap(node => [gated && node.id === 'PUBLISH' ? connection() : null, step(node, state)]).filter(Boolean))
+  }
+  root.append(graph)
+  const review = buildReview(run)
+  if (review.length) {
+    root.append(el('section', 'build-review', el('strong', '', 'Review in Build'),
+      ...review.map(a => el('p', 'reason', title(a.family) + (a.candidate_sha ? ' @ ' : ''),
+        a.candidate_sha ? el('code', 'sha', short(a.candidate_sha)) : null, a.stale ? ' · Stale' : ''))))
+  }
+  const legacy = run.nodes.find(node => node.id === 'SELF-REVIEW')
+  if (legacy && (legacy.attempts.length || legacy.artifacts.length)) {
+    root.append(el('section', 'review-history', el('h3', 'group', 'Review history'), step(legacy, state)))
+  }
   return root
 }
 
 function evidence(state) {
   const root = el('section', 'proofs')
-  for (const node of groups(state.run).flat()) {
+  for (const node of state.run.nodes) {
     if (!node.artifacts.length) continue
     root.append(el('h3', '', node.name || title(node.id)), ...node.artifacts.map(item => proof(item, state.run, state)))
   }
@@ -337,10 +453,15 @@ function gateRow(entry) {
   const head = el('div', 'between attempt', name, label)
   const start = entry.moment === 'Started' && !entry.lone
   const status = start || entry.moment === entry.outcome ? '' : ' · ' + entry.outcome
+  const actor = !start && entry.actor ? ' · ' + entry.actor : ''
   const prior = entry.superseded && entry.outcome !== 'Superseded' ? ' · Earlier candidate' : ''
-  const tags = el('div', 'meta', entry.kind === 'approval' ? icon('approval') : null, entry.kindLabel + status + prior)
-  if (!start && !entry.superseded && ['Approved', 'Failed'].includes(entry.outcome)) tags.classList.add(entry.outcome.toLowerCase())
+  const tags = el('div', 'meta', entry.kind === 'approval' ? icon('approval') : null, entry.kindLabel + status + actor + prior)
+  if (!start && !entry.superseded) {
+    if (entry.outcome === 'Changes requested') tags.classList.add('changes_requested')
+    else if (['Approved', 'Failed'].includes(entry.outcome)) tags.classList.add(entry.outcome.toLowerCase())
+  }
   const row = el('div', 'event gate', head, tags)
+  if (!start && entry.note) row.append(el('p', 'gate-note', entry.note))
   if (entry.at != null) {
     const time = stamp(entry.at, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', second: '2-digit' })
     row.append(el('code', 'muted', entry.moment + ' ' + time))
@@ -357,6 +478,10 @@ function activity({ run, draft }) {
     if (entry.gate) { root.append(gateRow(entry)); continue }
     const time = stamp(entry.ts, { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false })
     const row = el('div', 'event', el('code', 'muted', '#' + entry.seq), describe(entry, draft && run.publication), el('code', 'muted', time))
+    if (entry.e === 'edge' && entry.to === 'BUILD' && (entry.reason || entry.finding_id)) {
+      row.append(el('div', 'edge-detail failed', entry.reason ? el('span', '', entry.reason) : null,
+        entry.finding_id ? el('code', '', entry.finding_id) : null))
+    }
     row.title = when(entry.ts)
     root.append(row)
   }
@@ -364,12 +489,28 @@ function activity({ run, draft }) {
   return root
 }
 
+// Synced only when nothing failed, no checkpoint is pending and the sync completed.
+export function syncLabel(sync = {}) {
+  if (sync.mode === 'local') return 'Local'
+  const failure = { missing_context: 'Missing context', access_denied: 'Access denied', incomplete_sync: 'Sync incomplete' }
+  if (sync.error_code && failure[sync.error_code]) return failure[sync.error_code]
+  if (sync.failed) return 'Sync incomplete'
+  return sync.synced && !sync.pending_checkpoint ? 'Synced' : 'Sync pending'
+}
+
+function storagePlace(storage = {}) {
+  if (!storage.backend && !storage.destination) return null
+  const backend = storage.backend ? (names[storage.backend] || title(storage.backend)) : null
+  const text = [backend, storage.destination].filter(Boolean).join(' · ')
+  return el('div', 'between storage-meta', el('span', '', 'Storage'), el('code', '', text))
+}
+
 function footer(run) {
-  const sync = run.storage
-  const mode = sync.mode === 'local' ? 'Local' : sync.failed ? 'Sync failed' : sync.synced ? 'Synced' : 'Sync pending'
+  const mode = syncLabel(run.storage)
   const cost = money(run.charged_usd) + ' / ' + money(run.budget_usd)
   return el('footer', '', el('div', 'between', el('span', '', 'Run budget'), el('code', '', cost)),
     el('meter', 'budget'), run.reserved_usd ? el('div', '', 'Includes ' + money(run.reserved_usd) + ' reserved') : null,
+    storagePlace(run.storage),
     el('div', 'between', el('code', 'run-id', run.run_id), mode))
 }
 
@@ -383,8 +524,10 @@ export function inspect(state) {
     btn.setAttribute('aria-pressed', String(tab === name))
     nav.append(btn)
   }
-  const body = tab === 'Workflow' ? workflow(display) : tab === 'Evidence' ? evidence(state) : activity(display)
-  const root = el('article', '', summary(display), nav, body, footer(run))
+  const body = tab === 'Workflow' ? (isParent(run) ? el('div', 'workflow', childrenView(run, state)) : workflow(display)) :
+    tab === 'Evidence' ? evidence(state) : activity(display)
+  const arrived = state.arrival ? el('div', 'notice arrival', el('strong', '', 'Opened from the project'), el('p', 'reason', state.arrival)) : null
+  const root = el('article', '', breadcrumb(state.trail || []), summary(display), arrived, nav, body, footer(run))
   const meter = root.querySelector('meter')
   meter.max = run.budget_usd
   meter.value = run.charged_usd

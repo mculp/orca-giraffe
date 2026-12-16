@@ -39,11 +39,76 @@ retains superseded attempts.
 | Plan only | Triage, Worktree, Investigate, Reproduce and Plan. No Build or publication. | `planned` |
 | Local verification | The above, then Build and Verify. The candidate stays in its worktree. | `verified` |
 | Draft PR | The verified candidate is pushed and a draft PR is opened. | `draft_pr` |
+| Deliver through CI and review | The above, then CI Watch, Bot Feedback, Validate, Review App, Desc Sync and Done on the same graph. | `delivered` |
+
+**Deliver through CI and review** is the default. The runner advances automatically
+after Publish and marks the run delivered when Done passes. Use the built-in
+**Draft PR** preset to end as soon as the draft opens. A repository that pins an
+earlier ending limits which endings its derived workflows can use.
 
 A failed verification follows the existing repair path back to Build. Local
-verification ends **only after a successful Verify**. CI Watch, Review App and
-other post-publication stages are outside these workflows. A draft can still
-need those checks. The original default graph shows them separately.
+verification ends **only after a successful Verify**. Review inside Build is
+Build evidence. The retired standalone SELF-REVIEW node stays retired and
+appears in no pending or outside list.
+
+### Step states
+
+The graph shows six groups:
+
+- **Done**: the step recorded a passing result.
+- **Failed**: the step recorded a failure.
+- **Running**: the step has an open attempt.
+- **Pending**: the runner will start the step when its dependencies are satisfied.
+- **Out of scope**: this run's ending does not include it. The reason is shown.
+- **Skipped**: a conditional step was deliberately not started. The reason and
+  rule are shown. Skips are recorded in run state, never as a passing attempt.
+
+Validate is skipped with "no proof command named" unless
+`config["proof_command"]` (an argv array) or a named check supplies one.
+Review App is skipped with "ui not required" or "review-app not configured"
+unless PLAN marked the ticket UI and the repository's deploy policy
+(`config["review_app_command"]` or an enabled review-app service) allows it.
+A skipped step never reaches the outside world. Its skip is recorded against
+the candidate commit and is re-evaluated when the head changes.
+
+### Evidence, red CI and reruns
+
+Every post-publication result records the candidate head it covers. Before any
+outside effect the harness reads the PR back and refuses to act if it is closed,
+has another identity or a different head. It records the mismatch (expected
+head, live head, reason), shows it in the run view and stops for inspection.
+
+Failing CI, bot feedback, validation or review app checks return to Build. The loop and
+its failing evidence stay visible. A new candidate that passes Verify and
+Publish invalidates the earlier head's results, which show as stale and cannot
+satisfy Done. Post-publication steps then run again on the new head. History is
+append-only.
+
+If GitHub publishes new CI results or bot feedback while the run is finishing,
+Done asks the runner to refresh the affected gate on the same candidate.
+
+After an interruption, resume reads the PR back with no effects, then repeats
+only the saved command. A rerun or replay cannot duplicate a deployment, a
+reply or a PR description edit. Bot Feedback judges automated comments against
+the candidate and examines the repair diff before marking a previous finding
+fixed. It replies to fixed automated findings. Open automated inline threads
+still need to satisfy GitHub's thread gate before Done. Description Sync compares
+the candidate diff with the last published summary and changes only the text
+between Giraffe's summary markers. Leave reviewer notes outside those markers.
+
+The repository's `review_app_command` must honour `GIRAFFE_IDEMPOTENCY_KEY`.
+For deployment, it prints a JSON object with the deployment details and optional
+`scenarios` with `name`, `status` (`passed` or `failed`) and an optional `reason`.
+A nonzero deployment exit or a failed scenario returns to Build. If
+`review_app_seed` is set, Review App asks for `yes` with the exact script bytes
+and SHA-256 before deploying or seeding that candidate. Deployment and seeding
+run with the same environment allowlist as repository checks, plus their
+Giraffe deployment variables.
+Giraffe saves its intent before a deployment (or seed) and its result after, so
+a process that dies in between runs the command again with the same key. The
+command must answer a key it has seen with the deployment it already made
+(or, for a seed, do nothing further), and not create a second one. Without
+that guarantee Giraffe cannot rule out a duplicate deployment after a crash.
 
 Keep feature acceptance criteria in the issue. Choose **Draft PR** as the
 workflow ending and set `pr_base` in the project configuration. If the issue
@@ -71,6 +136,7 @@ gate still leaves Build waiting for new evidence.
 | Ask a question | Before any included stage | Waits for text. Later model calls receive the answer. |
 | Repository check | Before Reproduce, Plan, Build, Verify or Publish | Runs one trusted command under the project's check policy. A nonzero exit pauses the run. |
 | Independent review | Before Verify or Publish | Performs a read-only review of the candidate. Blocking findings pause the run. The inspector shows the count and up to three matching files from the diff. Review prose stays private. |
+| Registered tool | Before Verify or Publish | Runs a tool registered in the repository's trusted configuration. The panel chooses the label and fills declared inputs only. See [Registered tool nodes](#registered-tool-nodes). |
 
 Use **Wait for** to connect added nodes at the same insertion point. Nodes
 without a connection share the core step's prerequisites. Every branch must
@@ -82,6 +148,9 @@ before moving its prerequisite. Removing a node clears its local links.
 A custom check is additional to the normal Build and Verify checks. Keep those
 mandatory checks in `checks`. The panel can choose a configured label and
 cannot supply executables, shell text, credentials or a working directory.
+
+For the architectural decision on when an operation is a graph node versus part
+of a named stage, see [Workflow Node Granularity (ADR)](https://github.com/mculp/giraffe-rb/blob/main/docs/adr-node-granularity.md).
 
 ## Repository, project and personal choices
 
@@ -111,9 +180,94 @@ Adding a check or model to the trusted catalog leaves the controls for
 earlier runs available. Removing a previously configured option or changing
 its command disables those controls. An existing run keeps its pinned copy.
 
+## Registered tool nodes
+
+A tool node runs a repository's own tool and hands its named outputs to later
+nodes. Registration happens only in the repository's trusted configuration,
+under `workflow_tools`, and is scoped to that repository. A panel, a personal
+template or a model cannot register a tool. They can only add a node that names
+an already registered label and fill that tool's declared inputs. A node can
+never carry a command, shell text, environment or working directory, and a
+workflow naming an unregistered tool is rejected.
+
+Each entry has exactly these keys:
+
+| Key | Meaning |
+| --- | --- |
+| `version` | Non-empty string, pinned at launch. |
+| `argv` | The fixed command, as an array of strings. |
+| `inputs` | Unique names the panel may configure or link. |
+| `outputs` | Unique names later nodes may link to. Linking an undeclared output is rejected. |
+| `capabilities` | `network` and `writes`, each true or false. |
+| `limits` | `timeout_seconds` and `max_output_bytes`, positive integers. A tool that exceeds a limit is stopped and reported as a failure. Undeclared `network` and `writes` capabilities are enforced by the check sandbox, which needs `sandbox_checks` and macOS Seatbelt (including explicit denial on temporary worktrees when `writes: false`); without it only the read-only worktree guard applies to writes and network access is not restricted. When `sandbox_checks` is off and a tool declares `network: false` or `writes: false`, the tool still runs, and its evidence and report carry a visible `capability_unenforced` warning. When `sandbox_checks` is on and no sandbox is available, the tool is refused. |
+| `role` *(optional)* | `selector`, `test_runner`, `check`, or `tool`. Only a `selector` feeds test selections with fail-closed fallback; non-selector outputs (such as Sandi `counts`) pass through as structured JSON values and fail closed if unavailable or stale. |
+
+Full tool outputs are stored per attempt under `tool_outputs/` with SHA-256 verification so large reports stay within the run state journal's size budget. Small linked or literal inputs are passed as `--<name>=<value>`; values larger than 32 KiB are written to a read-only temporary file and passed as `--<name>-file=<path>` so large linked reports do not hit OS argument-size limits. Launch pins the full registered tool entry (version, argv, inputs, outputs, capabilities, limits and optional role). If the registered entry differs afterward, the node fails with `tool_changed` rather than using the different tool.
+
+### Selecting tests
+
+Link a selector's output to a test node's input to narrow what that node runs.
+The inspector shows what was selected and why, and separately what actually ran.
+Required checks (`checks` and `lint`) always run, whatever the selector chose,
+including a selection that names none of them, and also when the selection
+falls back to the full set. A failing required check stops the node. A test
+node with no linked selection runs its full set and records no required checks
+of its own, because the pipeline runs them for the candidate regardless.
+
+A selection is used only when it is complete, valid and fresh. Otherwise the
+node fails closed and runs the full configured test set, and the record states
+the situation and the action taken. The count of tests run is never silently
+zero, and none of these cases is reported as a plain success.
+
+| Case | Code | Safe behavior |
+| --- | --- | --- |
+| Empty | `selection_empty` | The selector chose nothing. The full test set runs. |
+| Invalid | `selection_invalid` | The output is malformed, or names a test the candidate lacks or a path outside it. The full test set runs. |
+| Unavailable | `selection_unavailable` | The selector did not complete or is not registered. The full test set runs. |
+| Stale | `selection_stale` | The selection was made for a different candidate. It is not applied. The full test set runs. |
+
+A selection is stale after any change to the candidate commit. After a repair
+changes the candidate, the selector and its dependent tests run again and the
+new results replace the earlier ones. If the full test set cannot run either,
+for example because the test tool itself is unavailable, the run stops with the
+stated reason.
+
+## Sandi as a registered tool
+
+`scripts/sandi_tool.rb` registers Sandi as a reusable blocking node. It runs the
+same argv as the required Sandi check (`bundle exec sandi` with the same
+environment), so the verdict is Sandi's own exit status. Existing repositories
+that list Sandi under `checks` and `workflow_checks` need no change and block
+exactly as before; this entry is optional and does not replace them. Merge it
+into the repository's own configuration (not `docs/giraffe-local.json`):
+
+```json
+{
+  "workflow_tools": {
+    "Sandi": {
+      "version": "1",
+      "argv": ["ruby", "scripts/sandi_tool.rb"],
+      "inputs": [],
+      "outputs": ["pass", "counts", "regressed", "excerpt"],
+      "capabilities": {"network": false, "writes": true},
+      "limits": {"timeout_seconds": 1800, "max_output_bytes": 200000}
+    }
+  }
+}
+```
+
+Outputs: `pass`, `counts` (per file, offenses now against `.sandi-baseline.json`),
+`regressed` (files that rose or are new) and `excerpt`. When `pass` is not `true`
+the node fails, records bounded `evidence` on the attempt, and routes the run
+back to `BUILD` through the coordinator's `VERIFY -> BUILD` repair path so `BUILD`
+produces a fresh candidate commit and `build_manifest`. `Progress.assert_ready!`
+keeps the stage from starting while the gate is failed, and the changed candidate
+gets a fresh attempt that runs Sandi again. Counts explain a failure but never
+decide it.
+
 ## Configure a local Giraffe run
 
-For work on the `giraffe-rb` repository, [giraffe-local.json](https://github.com/mculp/giraffe-rb/blob/main/docs/giraffe-local.json) is a
+For work on the core Giraffe repository, [giraffe-local.json](https://github.com/mculp/giraffe-rb/blob/main/docs/giraffe-local.json) is a
 complete macOS example. Copy it to `.giraffe/local.json` **in a clean Giraffe
 checkout** after installing dependencies. Review the base and target before
 launch. The profile uses Claude, requires a working login, runs `bin/test`
@@ -180,5 +334,60 @@ bin/giraffe start ENG-123 --config target.json --workflow my-local-copy --dry-ru
 
 Every run pins the effective graph, ancestors, configuration and approved base.
 A changed definition after review requires a fresh review. Editing a saved
-template affects future launches. In-flight graph changes and nested
-project or milestone runs are separate work.
+template affects future launches. In-flight graph changes are separate work.
+
+## Project and milestone runs
+
+A Linear project runs as a hierarchy: a project run starts milestone runs, and
+each milestone run starts issue runs. Every level is its own Giraffe run with
+its own run ID. The parent records each child's run ID, launch request ID and
+outcomes before it starts the child, so a restart, reconnect or expanded graph
+never starts a second child. Orca only displays the hierarchy. Opening a level
+reads it and never launches or reopens work.
+
+**Preview.** Before launch, the preview lists milestones, issues and blockers.
+Milestone membership and blockers are separate: a milestone alone never blocks
+an issue. Only explicit `blocks` and `blockedBy` relations count. A blocker
+outside the project or an unresolved reference is a missing link, and a
+circular chain is a cycle. Either one makes the project unschedulable and
+nothing starts.
+
+**Per-edge outcomes.** Each blocker edge names the outcome the blocking issue
+must reach: `verified`, `draft_pr`, `delivered`, `merged` or `approved`. The
+default is `merged`. A published draft PR (`draft_pr`) never satisfies
+`delivered` or `merged`. Only work that depends on an unfinished, parked or
+failed item waits, and the view names what it waits on.
+
+**Caps.** `max_active_milestones` (default 2) limits running milestone runs.
+`max_active_issues` (default 2) limits running issue runs across the project.
+`per_milestone_cap` (default none) limits running issues in one milestone and
+never exceeds the global cap.
+
+**Pinned snapshot.** At launch the reviewed project graph is pinned on the
+project run with a SHA-256 fingerprint, as `Control::Review` does for a single
+run. It is written once, and a second pin is refused. If Linear changes later
+(new blockers, removed issues, moved milestones), the run keeps using the
+pinned graph. The project snapshot reports the change as `drift`, and the panel
+shows it as information. Drift is read-only: it never alters the running
+project, the scheduler or any child. To use the changed graph, review and
+launch a new project run.
+
+## Build step standard
+
+Waiting on CI and waiting for humans to review code are the two biggest bottlenecks in the SDLC at Wrapbook. Follow these standards to get work into production as fast as possible:
+
+1. **Keep the diff as small as possible within reason.**
+   Do not make unnecessary changes or refactor unrelated code. Do not play code golf either; get straight to the point and deliver the outcome.
+   *Why:* Smaller diffs mean fewer lines of code for a human to review.
+
+2. **Reuse existing solutions before rolling custom code.**
+   Actively look for existing codebase patterns, installed library/gem usage, and stdlib solutions first, and consider whether adding a well-established gem is prudent before rolling your own complex code.
+   *Why:* Reusing existing solutions often means less code to review and a solution that is already trusted.
+
+3. **Write the minimum specs needed to prove the changed behavior.**
+   Your goal is not 100% line coverage. Write the minimum amount of test code possible that proves the behavior of the changes works. Do not create worthless specs or bloat the diff with redundant specs.
+   *Why:* Smaller diffs, and each added test becomes many compute hours in CI over the lifetime of the app.
+
+4. **Plan manual verification before writing code, and add proof prominently in the PR description.**
+   Before writing code, consider not only what unit tests to write, but how to manually verify the PR produces the desired outcome. Unit tests give us confidence that the code works, but not the same confidence to a code reviewer. Capture visual or concrete proof where applicable (a screenshot or screen recording for UI changes, before/after numbers for data or performance changes) and put the verification prominently in the PR description.
+   *Why:* When a reviewer sees visual proof that the desired outcome is achieved by the PR, they scrutinize the implementation less.

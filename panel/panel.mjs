@@ -1,14 +1,19 @@
-import { samples, sampleRun, samplePrReview, samplePrRun } from './sample.mjs'
+import { sampleById, samples, sampleRun, samplePrReview, samplePrRun } from './sample.mjs'
 import { Studio } from './studio.mjs'
 import { adoptPrId, sampleLibrary, entry, choices } from './studio-model.mjs'
 import { browser, connect, el, icon, inspect } from './view.mjs'
 import { openArtifact } from './artifact.mjs'
 import { mergeRun } from './model.mjs'
 import { chooseWorkflow, formView, intent, newRun, prefer, runAction, updateEntry } from './forms.mjs'
+import { advance, openEdit } from './gate.mjs'
+import { analyzePreview, arrival, jumpPath, leaveLevel, levelStore, rootTrail, trailFor } from './project-model.mjs'
 
 const $ = id => document.getElementById(id)
 const host = window.orca?.plugin
-const state = { rows: [], preview: false, browse: false, tab: 'Workflow' }
+const state = { rows: [], preview: false, browse: false, tab: 'Workflow', trail: [], pending: null }
+let store
+try { store = levelStore(localStorage) } catch { store = levelStore({ getItem() { return null }, setItem() {} }) }
+let saveTimer
 let epoch = 0, timer, inFlight, studio, reader
 let preferred = null
 try { preferred = localStorage.getItem('selected-run') } catch { /* Ephemeral frame */ }
@@ -27,7 +32,8 @@ function filterRuns() {
 
 function draw() {
   const search = document.activeElement?.classList.contains('search')
-  const caret = search && document.activeElement.selectionStart
+  const editing = document.activeElement?.id === 'edit-text'
+  const caret = (search || editing) && document.activeElement.selectionStart
   const active = document.activeElement?.dataset
   const previous = window.scrollY
   $('source').textContent = state.preview ? 'Preview' : state.setup ? 'Setup' : 'Local'
@@ -49,6 +55,11 @@ function draw() {
     input?.setSelectionRange(caret, caret)
   }
   if (state.run) connect($('content'), state.run)
+  if (editing) {
+    const field = $('edit-text')
+    field?.focus({ preventScroll: true })
+    field?.setSelectionRange(caret, caret)
+  }
   if (active?.action) {
     const match = [...document.querySelectorAll('[data-action]')].find(b => b.dataset.action === active.action && b.dataset.value === active.value)
     match?.focus({ preventScroll: true })
@@ -64,8 +75,67 @@ function reset() {
 }
 
 function select(run) {
-  Object.assign(state, { run, form: null, requested: null, browse: false, node: null, proof: null, later: null, tab: 'Workflow', error: null })
+  Object.assign(state, { run, form: null, edit: null, requested: null, browse: false, node: null, proof: null, tab: 'Workflow', error: null,
+    trail: [], arrival: null, restoredFor: null })
   window.scrollTo(0, 0)
+}
+
+// Moving between levels only asks the worker to observe another run. It never
+// calls launch, resume or reopen, so it cannot start or restart any child.
+function go(id, label, options = {}) {
+  if (!id || state.form?.busy) return
+  if (!state.preview && !host) return
+  const base = state.trail.length ? state.trail : rootTrail(state.run)
+  leaveLevel(state, store, window.scrollY)
+  const trail = options.trail || trailFor(base, id, label)
+  const saved = store.load(id)
+  const fresh = options.node !== undefined
+  const pending = { id, trail, node: fresh ? options.node : saved?.node ?? null, scroll: fresh ? 0 : saved?.scroll ?? 0, arrival: options.arrival }
+  if (state.preview) {
+    const target = sampleById(id)
+    if (!target) return
+    select(target)
+    Object.assign(state, { trail, pending })
+    const restore = arrival(state, store, target)
+    if (restore) {
+      state.node = restore.node
+      if (restore.arrival) state.arrival = restore.arrival
+    }
+    draw()
+    if (restore) {
+      window.scrollTo(0, restore.scroll)
+      if (restore.arrival) document.querySelector('.step-wrap.selected')?.scrollIntoView?.({ block: 'center' })
+    }
+    return
+  }
+  select(null)
+  state.trail = trail
+  state.pending = pending
+  $('content').replaceChildren(el('p', 'hint', 'Reading run…'))
+  void refresh(id, true)
+}
+
+function remember() {
+  clearTimeout(saveTimer)
+  saveTimer = setTimeout(() => leaveLevel(state, store, window.scrollY), 150)
+}
+
+function jump(index) {
+  const item = state.run.needs_attention?.items?.[index]
+  if (!item) return
+  const { descent, node } = jumpPath(state.run, item)
+  if (!descent.length) {
+    Object.assign(state, { node, tab: 'Workflow', arrival: item.reason })
+    return draw()
+  }
+  // Every ancestor between here and the target joins the trail, so each one
+  // can be chosen on the way back. This reads the target run directly.
+  const trail = [...(state.trail.length ? state.trail : rootTrail(state.run))]
+  const row = state.run.children?.find(child => child.child_run_id === descent[0])
+  state.node = row?.node ?? state.node
+  descent.forEach((id, at) => trail.push({ run_id: id,
+    label: at === descent.length - 1 && item.ticket ? item.ticket : at === 0 && row ? row.node : id.slice(0, 8) }))
+  go(descent[descent.length - 1], '', { trail, node, arrival: item.reason })
 }
 
 function preview() {
@@ -73,7 +143,9 @@ function preview() {
   state.samples ||= sampleLibrary()
   Object.assign(state, { preview: true, setup: false, rows: samples, skipped: 0 })
   state.query = ''
-  select(samples[0])
+  const wanted = new URLSearchParams(window.location.search).get('sample')
+  const initial = wanted ? samples.find(r => r.ticket.id === wanted || r.run_id === wanted) || samples[0] : samples[0]
+  select(initial)
   draw()
 }
 
@@ -116,7 +188,17 @@ async function refresh(id = currentId(), manual = false) {
       preferred = run.run_id
       try { localStorage.setItem('selected-run', preferred) } catch { /* Selection remains in memory. */ }
     }
-    if (!same || state.browse) draw()
+    const restore = run && !state.browse ? arrival(state, store, run) : null
+    if (restore) {
+      state.node = restore.node
+      if (restore.arrival) state.arrival = restore.arrival
+      if (restore.trail?.length && !state.trail.length) state.trail = restore.trail
+    }
+    if (!same || state.browse || restore) draw()
+    if (restore) {
+      window.scrollTo(0, restore.scroll)
+      if (restore.arrival) document.querySelector('.step-wrap.selected')?.scrollIntoView?.({ block: 'center' })
+    }
   } catch (err) {
     if (sequence !== epoch) return
     state.error = err.message || 'Could not reach the Giraffe worker.'
@@ -231,6 +313,28 @@ function sample(form) {
   return { ticket: row.ticket, base_sha: row.candidate_sha, project: form.project, workflow: plan }
 }
 
+async function editStep(action, value) {
+  const edit = state.edit
+  if (action === 'edit-open') {
+    openEdit(state)
+    draw()
+    return advance(state, host, 'catalog', value, draw)
+  }
+  if (!edit) return
+  if (action === 'edit-close') {
+    state.edit = null
+    return draw()
+  }
+  if (action === 'edit-back') {
+    Object.assign(edit, { phase: 'catalog', error: null, confirm_request_id: null })
+    return draw()
+  }
+  const step = { 'edit-pick': 'pick', 'edit-text': 'text', 'edit-confirm': 'confirm' }[action]
+  const phase = await advance(state, host, step, value, draw)
+  // Re-read the run so the graph shows what the engine now enforces.
+  if (phase === 'accepted' && state.edit === edit && !state.preview) void refresh(state.run.run_id, true)
+}
+
 function failed(form, payload, reply) {
   form.error = reply.error
   if (form.action === 'review') return
@@ -243,12 +347,14 @@ function failed(form, payload, reply) {
 
 async function submit(form) {
   if (!form || form.busy || form.blocked || form.plan?.project.dry_run) return
+  if (form.action === 'start' && form.plan?.project_graph && !analyzePreview(form.plan.project_graph).launchable) return
   const checking = form.action === 'review'
   if (checking && (!form.project || form.project.workflows?.length === 0)) return
   if (checking && form.pr && form.project?.workflows && form.workflow?.id !== adoptPrId) return
   if ((checking || form.action === 'answer') && !form.text.trim()) return
-  if (form.action === 'answer' && new TextEncoder().encode(form.text).length > 16384) {
-    form.error = 'Shorten the answer to 16 KB or less.'
+  const limit = { answer: 16384, request_changes: 4096 }[form.action]
+  if (limit && new TextEncoder().encode(form.text).length > limit) {
+    form.error = 'Shorten the ' + (form.action === 'answer' ? 'answer' : 'note') + ' to ' + limit / 1024 + ' KB or less.'
     return draw()
   }
   const payload = intent(form)
@@ -297,6 +403,12 @@ $('browse').onclick = browse
 $('refresh').append(icon('refresh'))
 $('refresh').onclick = () => state.preview || !host ? local() : refresh(currentId(), true)
 $('content').oninput = event => {
+  if (event.target.id === 'edit-text' && state.edit) {
+    state.edit.text = event.target.value
+    const send = document.querySelector('[data-action="edit-text"]')
+    if (send) send.disabled = !state.edit.text.trim()
+    return
+  }
   if (event.target.id === 'entry') {
     if (event.target.readOnly || event.target.disabled) return
     return updateEntry(state, event.target)
@@ -331,11 +443,18 @@ $('content').onclick = event => {
   const { action, value } = button.dataset
   if (!action || state.form?.busy) return
   if (action === 'back') return back()
+  if (action === 'decline') {
+    const { form } = state
+    if (!form || form.pending || form.busy) return
+    state.form = { ...form, action: 'request_changes', text: '', error: null, pending: null }
+    return draw()
+  }
+  if (action.startsWith('edit-')) return editStep(action, value)
   if (action === 'return') return local()
   if (action === 'artifact') return inspectArtifact(value)
   if (action === 'new') return show(newRun(state))
   if (action === 'studio') return openStudio()
-  if (['answer', 'approve', 'resume', 'cancel', 'sync'].includes(action)) return show(runAction(state, action, value))
+  if (['answer', 'approve', 'resume', 'cancel', 'sync', 'project_tick'].includes(action)) return show(runAction(state, action, value))
   if (action === 'browse') return browse()
   if (action === 'switch') return state.preview ? local() : preview()
   if (action === 'select') {
@@ -346,13 +465,23 @@ $('content').onclick = event => {
     }
     select(samples.find(r => r.run_id === value))
   }
+  if (action === 'jump') return jump(Number(value))
+  if (action === 'open-child') {
+    const row = state.run?.children?.find(child => child.node === value)
+    state.node = value
+    return row?.child_run_id ? go(row.child_run_id, row.node) : undefined
+  }
+  if (action === 'crumb') {
+    const step = state.trail[Number(value)]
+    return step ? go(step.run_id, step.label, { trail: state.trail.slice(0, Number(value) + 1) }) : undefined
+  }
   if (action === 'tab') { state.tab = value; state.proof = null; window.scrollTo(0, 0) }
-  if (action === 'step') { state.node = state.node === value ? null : value; state.proof = null }
+  if (action === 'step' || action === 'child-select') { state.node = state.node === value ? null : value; state.proof = null; remember() }
   if (action === 'proof') state.proof = state.proof === value ? null : value
-  if (action === 'later') state.later = button.getAttribute('aria-expanded') !== 'true'
   draw()
 }
 
+window.addEventListener('scroll', () => { if (state.run && !state.browse && !state.form) remember() }, { passive: true })
 new ResizeObserver(() => { if (!studio && state.run) connect($('content'), state.run) }).observe($('content'))
 window.orca?.settings?.onDidChange(() => local())
 if (host) void refresh()

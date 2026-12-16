@@ -1,12 +1,41 @@
 // The browser builds a diagram to edit. Only Giraffe can validate a real
 // template or resolve the snapshot used to run it.
-export const endings = { PLAN: 'Plan only', VERIFY: 'Local verification', PUBLISH: 'Draft PR' }
+export const endings = { PLAN: 'Plan only', VERIFY: 'Local verification', PUBLISH: 'Draft PR', DONE: 'Deliver through CI and review' }
 export const scopes = ['repository', 'project', 'personal']
 export const kinds = {
   approval: ['Human approval', 'Require an explicit decision before continuing.', 'Approve this step before Giraffe continues.'],
   check: ['Repository check', 'Run a trusted check against the worktree. Pause on failure.'],
   review: ['Independent review', 'Ask a read-only reviewer to check the change. Blocking findings pause the run.', 'Review the change for correctness and regressions.'],
-  question: ['Ask a question', 'Wait for input and pass the answer to later model calls.', 'What should Giraffe know before continuing?']
+  question: ['Ask a question', 'Wait for input and pass the answer to later model calls.', 'What should Giraffe know before continuing?'],
+  tool: ['Registered tool', 'Run a tool registered in the repository configuration. Choose its declared inputs only.']
+}
+
+// A tool node carries only a registered label and declared inputs: never a command, shell text, env or directory.
+export const toolFields = ['id', 'kind', 'name', 'before', 'after', 'tool', 'inputs']
+export const toolOf = (catalog, label) => (catalog.tools || []).find(item => item.label === label)
+
+function stageIndex(catalog, node) { return catalog.stages.indexOf(node.before) }
+
+function checkTool(catalog, node, nodes) {
+  const extra = Object.keys(node).filter(key => !toolFields.includes(key))
+  if (extra.length) throw new Error('A tool step cannot carry ' + extra.join(', ') + '.')
+  const registered = toolOf(catalog, node.tool)
+  if (!registered) throw new Error('Select a registered tool.')
+  const inputs = node.inputs || {}
+  for (const [name, binding] of Object.entries(inputs)) {
+    if (!(registered.inputs || []).includes(name)) throw new Error('Use only inputs declared by the tool.')
+    if (!binding || typeof binding !== 'object' || Object.keys(binding).length !== 1) throw new Error('Bind each tool input to a value or a tool output.')
+    if ('value' in binding) {
+      if (typeof binding.value !== 'string' || binding.value.length > 1000 || binding.value.includes('\0')) throw new Error('Enter an input value of up to 1,000 characters.')
+    } else if ('from' in binding) {
+      const from = binding.from
+      const source = nodes.find(other => other.id === from?.node)
+      if (!source || source.kind !== 'tool' || source.id === node.id) throw new Error('Link to an output of an earlier tool step.')
+      if (!(toolOf(catalog, source.tool)?.outputs || []).includes(from.output)) throw new Error('Link to an output the tool declares.')
+      const [a, b] = [stageIndex(catalog, source), stageIndex(catalog, node)]
+      if (!(a < b || (a === b && node.after.includes(source.id)))) throw new Error('Link to a tool step that runs earlier.')
+    } else throw new Error('Bind each tool input to a value or a tool output.')
+  }
 }
 
 export const builtins = {
@@ -17,7 +46,13 @@ export const builtins = {
   PLAN: ['list', 'Plan the implementation and map each outcome to a test.'],
   BUILD: ['code', 'Write changes, run checks, review the candidate and address findings. Only Build may edit code.'],
   VERIFY: ['shield', 'Run the configured checks and audits. Failures return to Build.'],
-  PUBLISH: ['pull', 'Push the verified commit and open a draft pull request.']
+  PUBLISH: ['pull', 'Push the verified commit and open a draft pull request.'],
+  'CI-WATCH': ['shield', 'Watch pull request checks and route failures back to Build.'],
+  'BOT-FEEDBACK': ['list', 'Reconcile automated review feedback and settle findings.'],
+  VALIDATE: ['terminal', 'Run the configured proof command when named for the ticket.'],
+  'REVIEW-APP': ['repro', 'Deploy and seed the review app for UI changes after approval.'],
+  'DESC-SYNC': ['code', 'Update the pull request description when the diff changes.'],
+  DONE: ['pull', 'Reconcile every live gate and mark the delivery graph complete.']
 }
 
 export function uuid() {
@@ -30,19 +65,19 @@ export function uuid() {
 }
 
 export const adoptPrId = 'adopt-pr'
-export const isBuiltin = id => id === 'default' || id === adoptPrId
 
 export const copy = value => JSON.parse(JSON.stringify(value))
 export const entry = (library, id) => library.entries.find(item => item.template.id === id)
+export const isBuiltin = template => template.id === 'default' || template.id === adoptPrId || (template.id === 'giraffe-draft-pr' && template.scope === 'repository')
 export const stages = (catalog, finish) => catalog.stages.slice(0, catalog.stages.indexOf(finish) + 1)
 export const choices = library => library.entries.map(({ plan }) => ({
   id: plan.id, name: plan.name, version: plan.version, finish: plan.finish, scope: plan.scope, digest: plan.digest
 }))
 
 export function duplicate(template, extend = false) {
-  const base = template.id === 'default'
+  const base = isBuiltin(template)
   const fork = base || extend
-  return { ...copy(template), id: uuid(), parent: fork ? template.id : template.parent, version: 0,
+  return { ...copy(template), id: uuid(), parent: extend ? template.id : template.parent, version: 0,
     name: base ? 'My workflow' : (template.name.slice(0, 54) + (extend ? ' · Custom' : ' · Copy')),
     nodes: fork ? [] : copy(template.nodes), settings: fork ? {} : copy(template.settings),
     scope: fork ? 'personal' : template.scope }
@@ -54,6 +89,7 @@ export function layout(library, draft) {
   const active = stages(catalog, draft.finish)
   const locked = (parent?.nodes || []).filter(node => active.includes(node.before))
   const nodes = [...locked, ...draft.nodes]
+  for (const node of nodes) if (node.kind === 'tool') checkTool(catalog, node, nodes)
   const dependencies = {}
   const steps = []
   const settings = {}
@@ -87,17 +123,29 @@ export function layout(library, draft) {
 // Sample workflows are confined to this panel. No worker or local storage.
 export function sampleLibrary() {
   const all = Object.keys(builtins)
+  const core = all.slice(0, 8)
   const catalog = {
     stages: all, goals: Object.keys(endings), checks: ['Test suite', 'Sandi'], max_nodes: 24,
-    models: ['sonnet', 'opus', 'haiku'], model_stages: all.filter(id => id !== 'WORKTREE'), call_budget_usd: 3,
-    before: { approval: all, question: all, check: all.slice(3), review: all.slice(-2) },
+    models: ['sonnet', 'opus', 'haiku'], model_stages: core.filter(id => id !== 'WORKTREE'), call_budget_usd: 3,
+    before: { approval: all, question: all, check: core.slice(3), review: ['VERIFY', 'PUBLISH'], tool: ['VERIFY', 'PUBLISH'] },
+    tools: [
+      { label: 'Test selector', version: '1.2.0', inputs: ['candidate'], outputs: ['tests'],
+        capabilities: { network: false, writes: false }, limits: { timeout_seconds: 30, max_output_bytes: 65536 } },
+      { label: 'Test runner', version: '1.0.0', inputs: ['tests'], outputs: ['ran'],
+        capabilities: { network: false, writes: false }, limits: { timeout_seconds: 300, max_output_bytes: 65536 } },
+      { label: 'Sandi', version: '1.0.0', inputs: [], outputs: ['pass', 'counts', 'regressed'],
+        capabilities: { network: false, writes: false }, limits: { timeout_seconds: 60, max_output_bytes: 65536 } }
+    ],
     dependencies: { TRIAGE: [], WORKTREE: ['TRIAGE'], INVESTIGATE: ['TRIAGE'], REPRODUCE: ['INVESTIGATE', 'WORKTREE'],
-      PLAN: ['INVESTIGATE', 'REPRODUCE'], BUILD: ['PLAN', 'WORKTREE'], VERIFY: ['BUILD'], PUBLISH: ['VERIFY'] }
+      PLAN: ['INVESTIGATE', 'REPRODUCE'], BUILD: ['PLAN', 'WORKTREE'], VERIFY: ['BUILD'], PUBLISH: ['VERIFY'],
+      'CI-WATCH': ['PUBLISH'], 'BOT-FEEDBACK': ['PUBLISH'], VALIDATE: ['PUBLISH'], 'REVIEW-APP': ['PUBLISH'],
+      'DESC-SYNC': ['PUBLISH'], DONE: ['PUBLISH', 'CI-WATCH', 'BOT-FEEDBACK', 'DESC-SYNC'] }
   }
   const library = { catalog, entries: [] }
   const first = { id: 'default', name: 'Giraffe', scope: 'repository', parent: 'default', version: 1,
-    finish: 'PUBLISH', settings: {}, nodes: [] }
-  const gated = { ...first, id: 'example', name: 'Storefront release', scope: 'project', version: 3,
+    finish: 'DONE', settings: {}, nodes: [] }
+  const draft = { ...first, id: 'giraffe-draft-pr', name: 'Draft PR', finish: 'PUBLISH' }
+  const gated = { ...draft, id: 'example', name: 'Storefront release', scope: 'project', version: 3,
     nodes: [{ id: 'w-ux', name: 'Review on mobile', kind: 'approval', prompt: 'Is the cart total visible on mobile?', before: 'PUBLISH', after: [] }] }
   const adopt = {
     id: adoptPrId, name: 'Adopt PR', scope: 'project', parent: 'default', version: 1,
@@ -108,12 +156,12 @@ export function sampleLibrary() {
       PLAN: { prompt: 'Plan concrete takeover edits and verification steps from the pull request diff and review findings. If the pull request is already sound and verified, record an explicit clean handoff plan noting no further edits are required.' }
     }
   }
-  for (const template of [first, gated, adopt]) library.entries.push({ template, plan: layout(library, template) })
+  for (const template of [first, draft, gated, adopt]) library.entries.push({ template, plan: layout(library, template) })
   return library
 }
 
 export function saveSample(library, draft) {
-  if (isBuiltin(draft.id)) throw new Error('Copy a built-in workflow to edit it.')
+  if (isBuiltin(draft)) throw new Error('Copy a built-in workflow to edit it.')
   if (draft.parent === adoptPrId) throw new Error('Choose a parent in a broader scope.')
   const saved = { ...copy(draft), version: draft.version + 1 }
   const forms = library.entries.map(e => e.template.id === saved.id ? saved : e.template)
