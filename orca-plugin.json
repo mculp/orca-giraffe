@@ -18,7 +18,7 @@
     ],
     "settings": [
       { "key": "giraffePath", "title": "Giraffe executable (optional override)", "description": "Optional developer override. Leave blank to use the bundled Giraffe engine.", "type": "string", "default": "" },
-      { "key": "configPath", "title": "Giraffe configuration (optional override)", "description": "Optional override. Leave blank to auto-discover .giraffe/config.yml or giraffe.json from your Orca workspaces.", "type": "string", "default": "" },
+      { "key": "configPath", "title": "Giraffe configuration (optional override)", "description": "Optional override. Leave blank to auto-discover .giraffe/config.yml, giraffe.json, or config/orca.json from your Orca workspaces.", "type": "string", "default": "" },
       { "key": "runsDir", "title": "Read-only runs directory (optional)", "description": "Optional. Used for read-only journal inspection when no Giraffe configuration is set or discovered.", "type": "string", "default": "" },
       { "key": "rubyPath", "title": "Ruby executable (optional override)", "description": "Optional override. Leave blank to auto-discover Ruby 3.3+ (preferring 3.4) from mise, rbenv, asdf, chruby, Homebrew, or PATH.", "type": "string", "default": "" }
     ]

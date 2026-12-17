@@ -2,12 +2,13 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { delimiter, join } from 'node:path'
 import { bundledPaths, controllerEnvironment, controllerOptions, discoverRuby } from '../bridge.mjs'
+import { CONFIG_CANDIDATES, findWorkspaceConfig } from '../worker.mjs'
 import { pullRequest } from './pull-request.mjs'
-import { cleanBlockedReasons, sanitizeWaitReason, stateOf } from './model.mjs'
+import { cleanBlockedReasons, sanitizeWaitReason, stateOf, stopInfo } from './model.mjs'
 import { samplePrReview, samplePrRun, sampleRun, samples } from './sample.mjs'
 import { adoptPrId, choices, entry, layout, sampleLibrary } from './studio-model.mjs'
 import { formView, launchExplanation, newRun, workflowChangesSummary } from './forms.mjs'
-import { inspect } from './view.mjs'
+import { browser, cleanErrorText, errorCard, inspect } from './view.mjs'
 
 test('self-bundled RUBYLIB isolates controller from Bundler and gem env vars', () => {
   const bundled = bundledPaths()
@@ -289,5 +290,109 @@ test('New Run and Review Run forms describe only active stages and accurately re
     const fullReviewText = textOf(reviewRoot)
     assert.match(fullReviewText, /Removed stages: Reproduce, Validate, Review app/)
     assert.match(fullReviewText, /1 skipped · 3 removed/)
+  })
+})
+
+test('workspace auto-discovery supports config/orca.json at lowest priority after .giraffe/ configs', () => {
+  assert.deepEqual(CONFIG_CANDIDATES, [
+    '.giraffe/config.yml',
+    '.giraffe/config.yaml',
+    '.giraffe/config.json',
+    'giraffe.json',
+    'config/orca.json'
+  ])
+
+  const root = '/tmp/example-workspace'
+  const withOnlyOrca = new Set([join(root, 'config/orca.json')])
+  assert.equal(findWorkspaceConfig(root, p => withOnlyOrca.has(p)), join(root, 'config/orca.json'))
+
+  const withDotGiraffeAndOrca = new Set([join(root, '.giraffe/config.yml'), join(root, 'config/orca.json')])
+  assert.equal(findWorkspaceConfig(root, p => withDotGiraffeAndOrca.has(p)), join(root, '.giraffe/config.yml'))
+
+  const withDotJsonAndOrca = new Set([join(root, '.giraffe/config.json'), join(root, 'config/orca.json')])
+  assert.equal(findWorkspaceConfig(root, p => withDotJsonAndOrca.has(p)), join(root, '.giraffe/config.json'))
+})
+
+test('stopInfo and pauseGuide render human-readable red Stopped guides for RunLimitExceeded and BUILD sandbox denials', () => {
+  const limitRun = {
+    ...samples[0],
+    status: 'paused',
+    actions: ['resume', 'cancel'],
+    error: 'Giraffe::RunLimitExceeded: run stopped at BUILD: reached max_build_attempts limit (5/5); inspect or raise max_build_attempts before resuming'
+  }
+  const limitStop = stopInfo(limitRun)
+  assert.equal(limitStop.stopped, true)
+  assert.equal(limitStop.kind, 'run_limit')
+  assert.equal(limitStop.title, 'Stopped at build-attempt limit')
+  assert.equal(limitStop.cap, 'max_build_attempts')
+  assert.doesNotMatch(limitStop.summary, /Giraffe::RunLimitExceeded/)
+
+  const modelLimit = stopInfo({
+    status: 'paused',
+    error: 'run stopped at INVESTIGATE: reached max_model_calls limit (60/60); inspect or raise max_model_calls before resuming',
+    nodes: []
+  })
+  assert.equal(modelLimit.stopped, true)
+  assert.equal(modelLimit.title, 'Stopped at model-call limit')
+
+  const sandboxRun = {
+    ...samples[0],
+    status: 'paused',
+    actions: ['resume', 'cancel'],
+    error: 'Claude BUILD sandbox failed: EACCES: permission denied, open \'/opt/cache\' (BUILD sandbox blocked access; add needed paths to shell_writes, hosts to shell_domains, or set "build_sandbox": "off" in giraffe.json)'
+  }
+  const sandboxStop = stopInfo(sandboxRun)
+  assert.equal(sandboxStop.stopped, true)
+  assert.equal(sandboxStop.kind, 'sandbox')
+  assert.equal(sandboxStop.title, 'Stopped by Build sandbox')
+  assert.doesNotMatch(sandboxStop.summary, /\(BUILD sandbox blocked access/)
+
+  withFakeDom(({ textOf }) => {
+    const limitText = textOf(inspect({ run: limitRun, preview: false, tab: 'Workflow' }))
+    assert.match(limitText, /Stopped at build-attempt limit/)
+    assert.match(limitText, /safety ceiling \(5\/5\)/)
+    assert.match(limitText, /max_build_attempts/)
+    assert.doesNotMatch(limitText, /Giraffe::RunLimitExceeded/)
+
+    const sandboxText = textOf(inspect({ run: sandboxRun, preview: false, tab: 'Workflow' }))
+    assert.match(sandboxText, /Stopped by Build sandbox/)
+    assert.match(sandboxText, /shell_writes/)
+    assert.match(sandboxText, /shell_domains/)
+    assert.match(sandboxText, /build_sandbox/)
+  })
+})
+
+test('setup view, errorCard, and cleanErrorText guide configuration fixes and render doctor checks without raw JSON dumps', () => {
+  assert.equal(cleanErrorText('{"error":"Bad config syntax"}'), 'Bad config syntax')
+  assert.equal(cleanErrorText('{"code":"oops"}'), 'Giraffe returned an unexpected response. Refresh and try again.')
+
+  withFakeDom(({ textOf }) => {
+    const setupText = textOf(browser({ setup: true, preview: false, rows: [] }))
+    assert.match(setupText, /\.giraffe\/config\.yml/)
+    assert.match(setupText, /config\/orca\.json/)
+    assert.match(setupText, /Preview zero-config demo/)
+
+    const cfgErrText = textOf(errorCard({
+      error: 'Add .giraffe/config.yml or config/orca.json to a local workspace, or configure paths in Settings → Plugins → Giraffe.',
+      errorCode: 'configuration',
+      workspaces: [{ id: 'a' }, { id: 'b' }]
+    }))
+    assert.match(cfgErrText, /Configuration needs attention/)
+    assert.match(cfgErrText, /config\/orca\.json/)
+    assert.match(cfgErrText, /Retry/)
+
+    const cfgBrowserText = textOf(browser({ setup: false, preview: false, rows: [], errorCode: 'configuration' }))
+    assert.match(cfgBrowserText, /Preview zero-config demo/)
+
+    const doctorText = textOf(errorCard({
+      error: 'Configuration checks failed.',
+      errorCode: 'configuration',
+      errorChecks: [
+        { name: 'Ruby 3.4', status: 'ok', detail: '3.4.2' },
+        { name: 'Config file', status: 'fail', detail: 'Invalid JSON', hint: 'Fix trailing comma in config/orca.json.' }
+      ]
+    }))
+    assert.match(doctorText, /Ruby 3\.4/)
+    assert.match(doctorText, /Fix trailing comma in config\/orca\.json\./)
   })
 })

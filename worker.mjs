@@ -17,7 +17,8 @@ export const CONFIG_CANDIDATES = [
   '.giraffe/config.yml',
   '.giraffe/config.yaml',
   '.giraffe/config.json',
-  'giraffe.json'
+  'giraffe.json',
+  'config/orca.json'
 ]
 
 function short(value, limit) {
@@ -443,7 +444,7 @@ async function handle(orca, state, action, input, signal, lookup, projectLookup)
     }
   }
   const reply = checked(await execute(paths, query, args, signal), query)
-  if (action === 'observe' && !reply?.error && workspaces.length) {
+  if (action === 'observe' && workspaces.length && reply && typeof reply === 'object') {
     return { ...reply, workspaces, active_workspace: activeWorkspace }
   }
   return reply

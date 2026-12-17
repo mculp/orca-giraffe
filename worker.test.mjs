@@ -1020,3 +1020,96 @@ test('zero-config empty settings {} discovers .giraffe/config.yml, presets, remo
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('zero-config empty settings {} discovers config/orca.json and runs observe, control, and artifact via bundled core', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'giraffe-orca-json-e2e-'))
+  const repo = join(dir, 'orca-app')
+  const git = (...args) => execFileSync('git', ['-C', repo, ...args], { stdio: 'ignore' })
+  mkdirSync(join(repo, 'config'), { recursive: true })
+  execFileSync('git', ['init', '-q', '-b', 'main', repo], { stdio: 'ignore' })
+  writeFileSync(join(repo, '.gitignore'), '.giraffe/\nconfig/\n')
+  git('add', '.gitignore')
+  git('-c', 'user.name=Test', '-c', 'user.email=test@example.test', '-c', 'core.hooksPath=/dev/null', '-c', 'commit.gpgsign=false', 'commit', '-q', '-m', 'base')
+  git('remote', 'add', 'origin', 'https://github.com/example/orca-demo.git')
+  writeFileSync(join(repo, 'config/orca.json'), JSON.stringify({
+    repo: '..',
+    runs_dir: '../.giraffe/runs',
+    base: 'main',
+    github_repo: 'example/orca-demo',
+    store: 'local',
+    runner: 'scripted',
+    script: 'script.json',
+    checks: [['true']],
+    spec_command: ['ruby', '{spec}']
+  }, null, 2))
+  writeFileSync(join(repo, 'config/script.json'), JSON.stringify({
+    triage: [{
+      questions: [],
+      summary: 'Orca profile config smoke run',
+      ui: false,
+      bug: false,
+      outcome_register: {
+        why: 'Verify automatic workspace discovery works out of the box.',
+        actors: [{ id: 'actor:user', situation: 'Developer opening a configured workspace.' }],
+        positive_postconditions: [{ id: 'outcome:auto', statement: 'Plugin connects automatically with empty settings.' }],
+        negative_face: [{ id: 'constraint:zero', statement: 'No manual paths are required.' }],
+        declared_gaps: []
+      }
+    }],
+    investigate: [{ questions: ['Which display mode should be default?'] }]
+  }))
+
+  const lookup = async id => ({ id, title: 'Orca profile zero-config run', description: 'Verify config/orca.json end-to-end.' })
+  const host = mockHost({
+    settings: {},
+    results: {
+      'workspace.list': {
+        workspaces: [{ id: 'ws-orca', kind: 'worktree', name: 'orca-app', path: repo, branch: 'main', hostId: 'local' }],
+        truncated: false
+      },
+      'workspace.readContext': { workspaceId: 'ws-orca', displayName: 'orca-app', branch: 'main', terminals: [] }
+    }
+  })
+
+  const instance = await mountWorker({ default: orca => worker.register(orca, lookup) }, { host })
+  const send = (action, data) => instance.request('runs.' + action, data)
+  try {
+    // 1. Observe empty workspace via config/orca.json with empty settings {}.
+    const initial = await send('observe', {})
+    assert.equal(initial.schema_version, 1)
+    assert.equal(initial.active_workspace?.id, 'ws-orca')
+    assert.equal(initial.project?.github_repo, 'example/orca-demo')
+    assert.deepEqual(initial.runs, [])
+
+    // 2. Control: workflows, review, and start via bundled vendor/giraffe-rb/bin/giraffe.
+    const lib = await send('workflows', {})
+    assert.ok(lib.entries.some(e => e.template.id === 'default'))
+
+    const review = await send('review', { issue: 'DEMO-88', workflow_id: 'default' })
+    assert.equal(review.ticket.id, 'DEMO-88')
+    const started = await send('start', {
+      issue: 'DEMO-88', workflow_id: 'default',
+      request_id: review.request_id, fingerprint: review.fingerprint
+    })
+    assert.equal(started.status, 'accepted')
+
+    // 3. Observe until waiting_for_answers, then verify artifact read works via config/orca.json.
+    let observed = null
+    for (let i = 0; i < 60; i++) {
+      observed = await send('observe', { id: started.run_id })
+      if (observed.run?.status === 'waiting_for_answers' || observed.run?.status === 'paused' || observed.run?.terminal) break
+      await new Promise(resolve => setTimeout(resolve, 100))
+    }
+    assert.equal(observed.run.status, 'waiting_for_answers', `unexpected status ${observed.run.status}: ${observed.run.error || JSON.stringify(observed.run.nodes?.map(n => [n.id, n.status, n.reason]))}`)
+    assert.equal(observed.run.questions.length, 1)
+
+    const triageArt = observed.run.nodes.find(n => n.id === 'TRIAGE')?.artifacts?.[0]
+    assert.ok(triageArt?.artifact_id, 'TRIAGE recorded an artifact')
+    const art = await send('artifact', { id: started.run_id, artifact_id: triageArt.artifact_id })
+    assert.equal(art.family, 'triage_brief')
+    assert.equal(art.content_sha256, triageArt.content_sha256)
+  } finally {
+    await instance.deactivate()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

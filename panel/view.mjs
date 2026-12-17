@@ -97,8 +97,17 @@ function rowStatus(row, { preview, run }) {
 
 export function browser(state) {
   const root = el('section', 'browser', el('h2', '', state.preview ? 'Preview runs' : 'Local runs'))
-  if (state.setup) root.append(el('p', 'hint', 'Add .giraffe/config.yml to any local Orca workspace to connect automatically, or set optional paths in Settings → Plugins → Giraffe.'))
-  else if (!state.rows.length && !state.error) {
+  if (state.setup || (state.errorCode === 'configuration' && !state.rows.length && !state.run)) {
+    const card = el('section', 'setup-card',
+      el('strong', 'setup-title', state.setup ? 'Connect a workspace' : 'Zero-config setup'),
+      el('p', 'setup-copy', 'Drop ', el('code', '', '.giraffe/config.yml'), ' or ', el('code', '', 'config/orca.json'),
+        ' into any local Orca workspace to connect automatically — no plugin settings required.'),
+      el('p', 'muted setup-alt', 'Or set optional path overrides in Settings → Plugins → Giraffe.'),
+      button('primary', 'switch', '', 'Preview zero-config demo', icon('arrow')))
+    root.append(card)
+    return root
+  }
+  if (!state.rows.length && !state.error) {
     root.append(el('p', 'hint', state.project ? 'No runs yet for ' + state.project.github_repo + '.' : 'No runs found. Check the runs directory in Giraffe settings.'))
     if (state.project) root.append(button('primary', 'new', '', icon('plus'), 'New run'))
   }
@@ -119,9 +128,76 @@ export function browser(state) {
   }
   root.append(el('p', 'no-match muted', 'No matching runs'))
   if (state.skipped) root.append(el('p', 'muted', 'Unreadable run records skipped · ' + state.skipped))
-  if (!state.preview && !state.setup) root.append(button('secondary restore-trigger', 'restore', '', 'Restore from Temper'))
+  const canRestore = !state.preview && !state.setup && !(state.errorCode === 'configuration' && !state.project)
+  if (canRestore) root.append(button('secondary restore-trigger', 'restore', '', 'Restore from Temper'))
   root.append(button('secondary', 'switch', '', state.preview ? 'View local runs' : 'Explore sample runs'))
   return root
+}
+
+export function cleanErrorText(raw) {
+  const text = typeof raw === 'string' ? raw.trim() : ''
+  if (!text) return 'Something went wrong. Refresh and try again.'
+  if (text.startsWith('{') && text.endsWith('}')) {
+    try {
+      const parsed = JSON.parse(text)
+      if (typeof parsed?.error === 'string' && parsed.error.trim()) return parsed.error.trim()
+      if (typeof parsed?.message === 'string' && parsed.message.trim()) return parsed.message.trim()
+    } catch { /* fall through */ }
+    return 'Giraffe returned an unexpected response. Refresh and try again.'
+  }
+  return text
+}
+
+// Structured error card for observe/config/doctor failures. Ready to render
+// structured doctor checks (`checks: [{ name, status, detail, hint }]`) once available.
+export function errorCard(state) {
+  const code = state.errorCode || null
+  const headings = {
+    configuration: 'Configuration needs attention',
+    executable: 'Giraffe runtime unavailable',
+    timeout: 'Giraffe timed out',
+    read: 'Could not read this run'
+  }
+  const heading = headings[code] || 'Could not load runs'
+  const message = cleanErrorText(state.error) + (state.run && !state.browse ? ' Showing the last snapshot.' : '')
+  const box = el('section', 'notice failed error-card')
+  box.setAttribute('role', 'alert')
+  box.append(el('strong', 'error-title', heading), el('p', 'reason', message))
+
+  if (Array.isArray(state.errorChecks) && state.errorChecks.length) {
+    const list = el('ul', 'doctor-checks')
+    for (const check of state.errorChecks) {
+      if (!check || typeof check !== 'object') continue
+      const ok = check.ok === true || check.status === 'ok' || check.status === 'pass'
+      const warn = check.status === 'warn' || check.status === 'warning'
+      const tone = ok ? 'ok' : warn ? 'warn' : 'fail'
+      const glyph = ok ? 'check' : warn ? 'alert' : 'close'
+      list.append(el('li', 'doctor-check ' + tone,
+        icon(glyph),
+        el('div', 'doctor-check-body',
+          el('strong', '', String(check.label || check.name || check.id || 'Check')),
+          check.detail ? el('span', 'muted', ' · ' + String(check.detail)) : null,
+          check.hint ? el('p', 'muted doctor-hint', String(check.hint)) : null)))
+    }
+    if (list.children.length) box.append(list)
+  } else if (code === 'configuration') {
+    box.append(el('ul', 'error-steps',
+      el('li', '', 'Check ', el('code', '', '.giraffe/config.yml'), ' or ', el('code', '', 'config/orca.json'), ' for valid syntax and required fields (', el('code', '', 'base'), ', ', el('code', '', 'github_repo'), ').'),
+      el('li', '', 'Verify optional path overrides in Settings → Plugins → Giraffe.'),
+      state.workspaces?.length > 1 ? el('li', '', 'Or switch to another discovered workspace in the header.') : null))
+  } else if (code === 'executable') {
+    box.append(el('ul', 'error-steps',
+      el('li', '', 'Ensure Ruby 3.3+ (3.4 recommended) is installed via mise, rbenv, asdf, chruby, or Homebrew.'),
+      el('li', '', 'Check optional Ruby and Giraffe path overrides in Settings → Plugins → Giraffe.')))
+  }
+
+  const actions = el('div', 'error-actions')
+  actions.append(button('compact', 'retry-observe', '', icon('refresh'), 'Retry'))
+  if (!state.preview && !state.run && code !== 'configuration') {
+    actions.append(button('compact', 'switch', '', 'Preview zero-config demo', icon('arrow')))
+  }
+  box.append(actions)
+  return box
 }
 
 function publication(draft) {
@@ -199,12 +275,19 @@ function pauseGuide(run, preview) {
   box.setAttribute('aria-label', info.stopped ? 'Stopped run instructions' : 'Paused run instructions')
   box.append(el('strong', 'guide-title', info.title))
   const block = (heading, ...children) => el('div', 'guide-step', el('strong', 'guide-step-head', heading), ...children)
-  box.append(block('What happened', el('p', 'reason', info.error ||
+  box.append(block('What happened', el('p', 'reason', info.summary || info.error ||
     (run.questions?.length ? 'The run paused with an open question. It can continue after you answer and resume.' :
       'The run paused at its last checkpoint and can continue when resumed.'))))
   const why = info.reasons.map(reason => reason.label === 'Output excerpt' ?
     el('div', 'guide-reason', el('span', 'muted', reason.label), el('pre', 'tool-excerpt', reason.text)) :
     el('p', 'reason', el('span', 'muted', reason.label + ': '), reason.text))
+  if (info.kind === 'run_limit' && info.cap) {
+    why.unshift(el('p', 'reason', el('span', 'muted', 'Safety limit: '), el('code', '', info.cap),
+      ' (' + info.counts + ') — protects against runaway loops or budget spend.'))
+  } else if (info.kind === 'sandbox') {
+    why.unshift(el('p', 'reason', el('span', 'muted', 'Sandbox policy: '),
+      'Build runs inside a restricted filesystem and network sandbox by default.'))
+  }
   const review = info.primaryReview
   if (review) {
     const status = names[evidenceState(review, run.candidate_sha)] || title(review.status || 'current')
@@ -225,6 +308,15 @@ function pauseGuide(run, preview) {
   const fix = info.fixLimit ? [
     'Inspect the worktree and the failure details, fix the blocking review findings or failing checks, then choose Resume to run one more reviewed fix round.',
     "If max_fix_rounds itself must be raised, this run's configuration is frozen: cancel this run and start a fresh run with the updated configuration."
+  ] : info.kind === 'run_limit' ? (info.cap === 'max_loop_ticks' ? [
+    'Open Activity to see which transition repeated and resolve the underlying loop before resuming.',
+    'If the workflow graph itself needs adjustment, cancel this run, update the workflow in Workflow Studio, and start a fresh run.'
+  ] : [
+    'Inspect Activity, Artifacts, and the worktree to see why ' + (info.step ? title(info.step) : 'the run') + ' reached ' + info.counts + '.',
+    'To raise ' + info.cap + ', update .giraffe/config.yml or config/orca.json. Because this run’s limits are frozen, cancel this run and start a fresh run after raising it.'
+  ]) : info.kind === 'sandbox' ? [
+    'Add required write paths to shell_writes or allowed hosts to shell_domains in .giraffe/config.yml or config/orca.json.',
+    'If a required local tool cannot run sandboxed, set "build_sandbox": "off" in your config, then cancel and start a fresh run (or Resume once the blocked tool succeeds).'
   ] : run.questions?.length ? [
     'Answer the open question above, then choose Resume to continue from the last checkpoint.',
     'If the run cannot continue, cancel it and start a fresh run with different settings.'
@@ -239,7 +331,7 @@ function pauseGuide(run, preview) {
   return box
 }
 
-function completionNotice(completion) {
+function completionNotice(completion, draft) {
   const stats = completion.stats || completion
   const parts = [
     stats.ticket ? 'ticket ' + stats.ticket : null,
@@ -249,7 +341,9 @@ function completionNotice(completion) {
     stats.red_edges != null ? 'red edges ' + stats.red_edges : null
   ].filter(Boolean)
   const box = el('div', 'notice success completion', el('strong', '', completion.message || 'Run complete'))
-  if (completion.pr_url && !(completion.message || '').includes(completion.pr_url)) box.append(el('div', 'completion-url', completion.pr_url))
+  if (completion.pr_url && !(completion.message || '').includes(completion.pr_url) && draft?.url !== completion.pr_url) {
+    box.append(el('div', 'completion-url', completion.pr_url))
+  }
   if (parts.length) box.append(el('div', 'muted', parts.join(' · ')))
   if (completion.journal) box.append(el('code', 'identifier completion-journal', completion.journal))
   return box
@@ -302,7 +396,7 @@ function summary({ run, preview, error, draft, tab }) {
   else if (status === 'unconfirmed') header.append(el('div', 'notice failed', 'No matching draft PR record for this commit.'))
   else if (status === 'planned') header.append(el('div', 'notice success', 'Plan ready. This workflow stops before Build.'))
   else if (status === 'verified') header.append(el('div', 'notice success', 'Verified locally. No branch pushed or draft PR opened.'))
-  if (status === 'delivered' && run.completion) header.append(completionNotice(run.completion))
+  if (status === 'delivered' && run.completion) header.append(completionNotice(run.completion, draft))
   const readOnly = inspectionNotice(run.inspection)
   if (readOnly) header.append(readOnly)
   const syncAlert = syncNotice(run.storage)
@@ -700,9 +794,10 @@ function evidence(state) {
   const archive = el('div', 'proof-history')
   if (run.error && run.status === 'paused') {
     const parked = run.nodes.find(node => node.status === 'paused')
-    const stopped = stopInfo(run).stopped
+    const stop = stopInfo(run)
+    const stopped = stop.stopped
     const heading = (parked ? parked.name || title(parked.id) : 'Run') + (stopped ? ' stopped' : ' paused')
-    root.append(el('div', 'evidence-stop ' + (stopped ? 'stopped' : 'paused'), el('strong', '', heading), el('p', '', run.error)))
+    root.append(el('div', 'evidence-stop ' + (stopped ? 'stopped' : 'paused'), el('strong', '', heading), el('p', '', stop.summary || run.error)))
   }
   let archived = 0
   for (const node of run.nodes) {

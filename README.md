@@ -22,7 +22,7 @@ orca plugin dev unload .
 ### How zero-config works
 
 - **Self-bundled core**: A pinned copy of [giraffe-rb](https://github.com/mculp/giraffe-rb) and its four pure-Ruby runtime gems (`json_schemer`, `hana`, `regexp_parser`, `simpleidn`) ship under `vendor/`. No `bundle install`, C compiler, or separate checkout is required.
-- **Workspace auto-discovery**: Using `workspace:read`, the plugin probes your focused local Orca workspace first (then other local workspaces) for `.giraffe/config.yml`, `.giraffe/config.yaml`, `.giraffe/config.json`, or `giraffe.json`. When multiple local workspaces have Giraffe configs, a workspace switcher appears in the panel header.
+- **Workspace auto-discovery**: Using `workspace:read`, the plugin probes your focused local Orca workspace first (then other local workspaces) for `.giraffe/config.yml`, `.giraffe/config.yaml`, `.giraffe/config.json`, `giraffe.json`, or `config/orca.json`. When multiple local workspaces have Giraffe configs, a workspace switcher appears in the panel header.
 - **Ruby auto-discovery**: Automatically finds Ruby 3.3+ (preferring 3.4.x) across `mise`, `rbenv`, `asdf`, `chruby`, Homebrew, and `PATH` (skipping macOS system Ruby 2.6), invoking it by absolute path without prepending to `PATH` so target repository shims are never shadowed.
 - **Preview fallback**: When no workspace has a Giraffe config yet, the panel opens in **Preview** mode with sample runs (`DEMO-42`, `DEMO-41`, `DEMO-39`), Adopt PR sample review, and **Workflow Studio**.
 
@@ -41,7 +41,7 @@ All plugin settings under **Settings → Plugins → Giraffe** are optional deve
 | Setting | Key | Purpose |
 | --- | --- | --- |
 | Giraffe executable (optional override) | `giraffePath` | Leave blank to use the bundled `vendor/giraffe-rb/bin/giraffe` engine |
-| Giraffe configuration (optional override) | `configPath` | Leave blank to auto-discover `.giraffe/config.yml` or `giraffe.json` from local Orca workspaces |
+| Giraffe configuration (optional override) | `configPath` | Leave blank to auto-discover `.giraffe/config.yml`, `giraffe.json`, or `config/orca.json` from local Orca workspaces |
 | Read-only runs directory (optional) | `runsDir` | Optional absolute path for read-only journal inspection when no configuration is set or discovered |
 | Ruby executable (optional override) | `rubyPath` | Leave blank to auto-discover Ruby 3.3+ (preferring 3.4.x) |
 

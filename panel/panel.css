@@ -28,13 +28,13 @@ code { font: 11px/1.5 "SF Mono", Menlo, Consolas, monospace }
 .between, header, .meta, .step, .proof-row, .later, .ticket, nav, nav button { display: flex; align-items: center; gap: 7px }
 .between { justify-content: space-between }
 header { height: 45px; padding: 0 calc(var(--pad) - 5px) 0 var(--pad); border-bottom: 1px solid var(--line); gap: 4px }
-header strong { font-size: 14px; letter-spacing: -.3px }
-.brand { width: 21px; height: 24px; color: var(--gold); margin: 0 3px 1px -3px }
-#source { margin: 1px auto 0 4px; color: var(--dim); font-size: 11px }
+header strong { font-size: 14px; letter-spacing: -.3px; white-space: nowrap; flex-shrink: 0 }
+.brand { width: 21px; height: 24px; color: var(--gold); margin: 0 3px 1px -3px; flex-shrink: 0 }
+#source { margin: 1px auto 0 4px; color: var(--dim); font-size: 11px; white-space: nowrap; flex-shrink: 0 }
 #source.sample { color: var(--gold); padding: 1px 6px; border: 1px solid color-mix(in srgb, var(--gold) 30%, transparent); border-radius: 5px }
-#workspace { margin: 1px auto 0 4px; max-width: 130px; min-width: 0; font: 500 11px/1.3 inherit; color: var(--ink); background: var(--hover); border: 1px solid var(--line); border-radius: 5px; padding: 2px 6px; cursor: pointer; text-overflow: ellipsis }
+#workspace { margin: 1px auto 0 4px; flex: 1 1 0; min-width: 36px; max-width: 130px; font: 500 11px/1.3 inherit; color: var(--ink); background: var(--hover); border: 1px solid var(--line); border-radius: 5px; padding: 2px 6px; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
 #workspace:focus-visible { outline: 2px solid var(--blue); outline-offset: -1px }
-header button { width: 28px; height: 28px; display: grid; place-content: center; border-radius: 6px; color: var(--dim) }
+header button { width: 28px; height: 28px; display: grid; place-content: center; border-radius: 6px; color: var(--dim); flex-shrink: 0 }
 header .icon { width: 17px; height: 17px }
 header button:hover, header button[aria-pressed=true], .step:hover, .proof-row:hover, .run-row:hover, .secondary:hover { background: var(--hover); color: var(--ink) }
 .busy svg { animation: spin .9s linear infinite }
@@ -70,6 +70,29 @@ nav button[aria-pressed=true]:after { content: ""; position: absolute; bottom: -
 .pr-address { display: block; user-select: all }
 .publication .muted { margin-top: 2px; font-size: 11px }
 .notice.failed { border-color: color-mix(in srgb, var(--red) 35%, var(--bg)); background: color-mix(in srgb, var(--red) 6%, var(--bg)) }
+.error-card { display: grid; gap: 6px; min-width: 0; overflow-wrap: anywhere }
+.error-title { color: var(--red); font-size: 12.5px }
+.error-card .reason { margin: 0; color: var(--ink); font-size: 12px }
+.error-steps { margin: 2px 0 0; padding-left: 17px; display: grid; gap: 4px; font-size: 11.5px; color: var(--dim) }
+.error-steps code, .setup-copy code { padding: 0 3px; border-radius: 4px; background: var(--hover); color: var(--ink) }
+.doctor-checks { list-style: none; margin: 4px 0 0; padding: 6px 0 0; border-top: 1px solid var(--line); display: grid; gap: 6px }
+.doctor-check { display: flex; align-items: flex-start; gap: 6px; font-size: 11.5px; min-width: 0 }
+.doctor-check .icon { width: 13px; height: 13px; margin-top: 2px }
+.doctor-check.ok .icon { color: var(--green) }
+.doctor-check.warn .icon { color: var(--gold) }
+.doctor-check.fail .icon { color: var(--red) }
+.doctor-check-body { min-width: 0; overflow-wrap: anywhere; color: var(--ink) }
+.doctor-check strong { color: var(--ink) }
+.doctor-check.fail strong { color: var(--red) }
+.doctor-hint { margin: 2px 0 0; font-size: 11px }
+.error-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px }
+.error-actions .compact { color: var(--ink) }
+.error-actions .compact .icon { width: 12px; height: 12px }
+.setup-card { margin: 10px 0 4px; padding: 14px; border: 1px solid var(--line); border-radius: 9px; background: color-mix(in srgb, var(--ink) 2.5%, var(--bg)); display: grid; gap: 8px; min-width: 0 }
+.setup-title { font-size: 14px; letter-spacing: -.2px }
+.setup-copy { font-size: 12.5px; line-height: 1.5; color: var(--ink) }
+.setup-alt { font-size: 11.5px }
+.setup-card .primary { margin-top: 4px }
 .pause-guide { min-width: 0; overflow-wrap: anywhere }
 .pause-guide.stopped-guide { border-color: color-mix(in srgb, var(--red) 38%, var(--bg)); background: color-mix(in srgb, var(--red) 6%, var(--bg)) }
 .guide-title { display: block; font-size: 12.5px; margin-bottom: 2px }
@@ -77,6 +100,7 @@ nav button[aria-pressed=true]:after { content: ""; position: absolute; bottom: -
 .guide-step { margin-top: 7px }
 .guide-step-head { display: block; font-size: 10.5px; font-weight: 600; text-transform: uppercase; letter-spacing: .03em; color: var(--dim); margin-bottom: 2px }
 .pause-guide .reason { margin: 2px 0; color: var(--ink); font-size: 11.5px }
+.pause-guide .guide-step p.reason + p.reason { margin-top: 5px }
 .guide-reason { margin: 3px 0 }
 .guide-reason .muted { display: block; font-size: 11px }
 .guide-links { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 2px }
@@ -234,7 +258,7 @@ h2 { margin: 0 0 10px; font-size: 15px }
 
 /* Run controls share the inspector's color scheme and spacing. */
 #new, .compact, .primary, .back, .examples, .repository, .ref, .key { display: flex; align-items: center; gap: 6px }
-#new { width: auto; padding: 0 8px 0 5px; color: var(--gold); background: color-mix(in srgb, var(--gold) 9%, transparent); font-size: 12px; font-weight: 550 }
+#new { width: auto; padding: 0 8px 0 5px; color: var(--gold); background: color-mix(in srgb, var(--gold) 9%, transparent); font-size: 12px; font-weight: 550; white-space: nowrap; flex-shrink: 0 }
 #new:hover, .answer:hover, .resume:hover, .promote:hover { background: color-mix(in srgb, var(--gold) 18%, transparent) }
 #new .icon { width: 15px; height: 15px; stroke-width: 2 }
 button:disabled { cursor: default; opacity: .5 }
@@ -242,6 +266,7 @@ button:disabled { cursor: default; opacity: .5 }
 .compact { padding: 5px 10px; border-radius: 6px; font-size: 12px; font-weight: 550; background: var(--hover); border: 1px solid var(--line) }
 .compact:hover { color: var(--ink); border-color: var(--dim) }
 .compact.cancel { color: var(--dim); background: none; margin-left: auto; font-weight: 400 }
+.compact.cancel:first-child { margin-left: 0 }
 .compact.copy-cli { color: var(--dim) }
 .compact.copy-cli .icon { width: 12px; height: 12px }
 .worktree-diff { margin: 10px var(--pad) 4px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 7px; font-size: 11.5px; min-width: 0 }
@@ -406,6 +431,7 @@ select.entry { min-width: 0; text-overflow: ellipsis; cursor: pointer }
 .wf-symbol.review { color: light-dark(#7543ba, #c5a5ff) }
 .wf-symbol.check { color: var(--green) }
 .wf-symbol.question { margin: 0; padding: 0; color: var(--blue) }
+.wf-symbol.custom { color: light-dark(#0f766e, #5eead4) }
 .wf-symbol:not(.core) { background: color-mix(in srgb, currentColor 9%, var(--bg)); border-color: color-mix(in srgb, currentColor 29%, var(--bg)) }
 .wf-graph { margin: 12px calc(var(--pad) - 10px) 8px; padding-block: 4px; display: grid; gap: 10px }
 .wf-graph .traversed { stroke: color-mix(in srgb, var(--ink) 28%, var(--bg)) }
@@ -428,7 +454,9 @@ select.entry { min-width: 0; text-overflow: ellipsis; cursor: pointer }
 .wf-wrap.wf-invalid .wf-node { border-color: var(--red, #c0392b) }
 .wf-wrap .wf-located { margin: 4px 10px 0 47px }
 .wf-locked { color: var(--dim) }
-.wf-effects, .wf-removed { display: grid; gap: 6px; padding: 9px 12px; border-left: 2px solid var(--gold); min-width: 0 }
+.wf-diagram { padding-bottom: 12px }
+.wf-effects, .wf-removed { display: grid; gap: 6px; margin: 8px var(--pad); padding: 9px 12px; border-left: 2px solid var(--gold); border-radius: 0 7px 7px 0; background: color-mix(in srgb, var(--gold) 6%, var(--bg)); min-width: 0 }
+.wf-removed .between { gap: 8px; flex-wrap: wrap }
 .wf-effect-list { margin: 0; padding: 0; list-style: none; display: grid; gap: 4px; font-size: 12px; overflow-wrap: anywhere }
 .wf-effect.gained strong { color: var(--green) }
 .wf-effect.lost strong { color: var(--red, #c0392b) }
@@ -496,13 +524,17 @@ select.entry { min-width: 0; text-overflow: ellipsis; cursor: pointer }
   .wf-overview summary { flex-wrap: wrap }
   header { gap: 2px }
   #source { font-size: 10px; margin-left: 3px }
+  #workspace { max-width: 86px; padding: 2px 4px; font-size: 10px }
   #new { font-size: 11px; padding: 0 5px }
 }
 @media (max-width: 285px) {
   header #source:not(.sample) { font-size: 9.5px }
   header #source.sample { font-size: 9px; padding: 1px 3px }
-  header strong { font-size: 13px }
+  header #workspace { max-width: 64px; min-width: 32px; font-size: 9.5px }
+  header strong { font-size: 12.5px }
   header button { min-width: 24px; width: 24px; min-height: 24px }
+  header #new { padding: 0 4px; font-size: 10.5px; gap: 2px }
+  header #new .icon { width: 12px; height: 12px }
   .wf-node { gap: 6px }
   .wf-wrap .wf-skipped, .wf-wrap .wf-loop-note, .wf-wrap .wf-located { margin-left: 45px }
   .wf-heading > strong { font-size: 13px }

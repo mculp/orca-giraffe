@@ -1,4 +1,4 @@
-import { button, el, icon, money, short } from './view.mjs'
+import { button, cleanErrorText, el, icon, money, short } from './view.mjs'
 import { evidenceState, names, title } from './model.mjs'
 import { adoptPrId, choices, endings, loopExitLabel, uuid } from './studio-model.mjs'
 import { select } from './studio-fields.mjs'
@@ -310,7 +310,7 @@ function launch(form, state) {
   const review = form.plan
   const section = el('div', 'launch')
   if (!form.project) {
-    section.append(el('p', 'hint', 'Add .giraffe/config.yml to a local Orca workspace, or set optional paths in Settings → Plugins → Giraffe. Then return here to start a run.'))
+    section.append(el('p', 'hint', 'Add .giraffe/config.yml or config/orca.json to a local Orca workspace, or set optional paths in Settings → Plugins → Giraffe. Then return here to start a run.'))
     return section
   }
   if (review) {
@@ -502,7 +502,7 @@ export function formView(state) {
   const creating = form.action === 'review' || form.action === 'start'
   root.append(form.action === 'restore' ? restoreInputs(form) : creating ? launch(form, state) : change(form, state.run))
   if (form.error) {
-    const alert = el('div', 'notice failed', form.error)
+    const alert = el('div', 'notice failed', cleanErrorText(form.error))
     alert.setAttribute('role', 'alert')
     root.append(alert)
   }

@@ -12,7 +12,7 @@ const messages = {
   workflow: 'Check the workflow definition and try again.',
   workflow_conflict: 'The workflow library changed. Reload the latest version before saving.',
   project_unschedulable: 'This project has missing links or circular blockers. Fix them in Linear before launching.',
-  configuration: 'Add .giraffe/config.yml to a local workspace or configure paths in Settings → Plugins → Giraffe.',
+  configuration: 'Add .giraffe/config.yml or config/orca.json to a local workspace, or configure paths in Settings → Plugins → Giraffe.',
   executable: 'Check the executable paths, permissions and Ruby version (3.3+ required) in Giraffe settings.',
   linear: 'Could not read that issue. Check the identifier and your Linear connection in Orca.',
   ticket: 'The ticket is incomplete or too large. Check the issue in Linear.',
@@ -318,11 +318,12 @@ function refusal(error, fallback) {
   }
   if (Object.hasOwn(messages, details?.code)) return failure(details.code)
   const message = details?.error || ''
-  if (/^stale revision/.test(message)) return failure('stale')
+  if (/^stale revision|stale candidate|candidate mismatch/i.test(message)) return failure('stale')
+  if (/^state was not stored:/i.test(message)) return failure('sensitive')
   if (/^request interrupted/.test(message)) return failure('interrupted')
   if (/^request ID already used/.test(message)) return failure('conflict')
-  if (/^--(?:extra-turns|keep-edits|discard-edits)/.test(message)) return failure('invalid')
-  if (/^(this run already|no open question|run cancelled|a published run)/.test(message)) return failure('unavailable')
+  if (/^(?:--(?:extra-turns|keep-edits|discard-edits)|a human approval needs|an answer cannot be empty|at least one answer is required|duplicate question)/i.test(message)) return failure('invalid')
+  if (/^(this run already|no open question|run cancelled|a published run)/i.test(message)) return failure('unavailable')
   return failure(fallback)
 }
 

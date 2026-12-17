@@ -424,14 +424,48 @@ export function loops(run) {
     })
 }
 
-// Core records every pause as status "paused". A pause caused by the BUILD fix-round limit is a stop: the
-// error names the limit, or a node carries the fix-round build_recovery. Any other pause stays an ordinary
-// pause, with its recorded error, if any, as the reason.
+const limitLabels = {
+  max_build_attempts: { title: 'Stopped at build-attempt limit', name: 'build-attempt' },
+  max_model_calls: { title: 'Stopped at model-call limit', name: 'model-call' },
+  max_run_seconds: { title: 'Stopped at run-time limit', name: 'run-time' },
+  max_loop_ticks: { title: 'Stopped at loop-tick limit', name: 'scheduler-tick' }
+}
+
+// Core records every pause as status "paused". A pause caused by the BUILD fix-round limit,
+// a RunGuard safety ceiling (RunLimitExceeded), or a BUILD sandbox denial is a hard stop:
+// it gets the red Stopped guide with tailored recovery steps. Ordinary pauses stay Paused.
 export function stopInfo(run) {
   if (run?.status !== 'paused') return null
-  const error = typeof run.error === 'string' ? run.error.trim() : ''
-  const stopped = /fix[- ]round limit/i.test(error) || (run.nodes || []).some(node => node?.build_recovery?.reason === 'fix_round_limit')
-  return { paused: true, stopped, fixLimit: stopped, title: stopped ? 'Stopped at fix-round limit' : 'Paused', error }
+  const raw = typeof run.error === 'string' ? run.error.trim() : ''
+  const error = raw.replace(/^(?:Giraffe::)?(?:RunLimitExceeded|Error|StandardError):\s*/i, '').trim()
+
+  const fixLimit = /fix[- ]round limit/i.test(error) || (run.nodes || []).some(node => node?.build_recovery?.reason === 'fix_round_limit')
+  if (fixLimit) {
+    return { paused: true, stopped: true, kind: 'fix_round_limit', fixLimit: true, title: 'Stopped at fix-round limit', error, summary: error }
+  }
+
+  const limitMatch = error.match(/(?:run stopped at\s+([A-Za-z0-9_-]+):\s*)?reached\s+(max_build_attempts|max_model_calls|max_run_seconds|max_loop_ticks)\s+limit\s*\(([^)]+)\)/i)
+  if (limitMatch) {
+    const [, step, capKey, counts] = limitMatch
+    const cap = capKey.toLowerCase()
+    const meta = limitLabels[cap] || { title: 'Stopped at run limit', name: cap.replaceAll('_', ' ') }
+    const where = step ? title(step) : 'This run'
+    const summary = `${where} reached its ${meta.name} safety ceiling (${counts}).`
+    return { paused: true, stopped: true, kind: 'run_limit', fixLimit: false, cap, step: step || null, counts, title: meta.title, error, summary }
+  }
+
+  if (/BUILD sandbox blocked access|sandbox failed/i.test(error)) {
+    const detail = error
+      .replace(/\s*\(BUILD sandbox blocked access[^)]*\)\s*$/i, '')
+      .replace(/^Claude\s+[A-Z0-9_-]+\s+(?:sandbox failed|did not return a successful structured result):\s*/i, '')
+      .trim()
+    const summary = detail
+      ? `The Build sandbox blocked an operation: ${detail}`
+      : 'The Build sandbox blocked file or network access required by this step.'
+    return { paused: true, stopped: true, kind: 'sandbox', fixLimit: false, title: 'Stopped by Build sandbox', error, summary, detail }
+  }
+
+  return { paused: true, stopped: false, kind: 'paused', fixLimit: false, title: 'Paused', error, summary: error }
 }
 
 // What an operator needs to debug a paused or stopped run: the recorded reason, any failing checks or

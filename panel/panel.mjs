@@ -1,7 +1,7 @@
 import { sampleById, samples, sampleRun, samplePrReview, samplePrRun } from './sample.mjs'
 import { Studio } from './studio.mjs'
 import { adoptPrId, sampleLibrary, entry, choices } from './studio-model.mjs'
-import { browser, connect, el, icon, inspect } from './view.mjs'
+import { browser, cleanErrorText, connect, el, errorCard, icon, inspect } from './view.mjs'
 import { openArtifact } from './artifact.mjs'
 import { mergeRun } from './model.mjs'
 import { batchProgress, chooseWorkflow, formView, intent, newRun, prefer, restoreRun, runAction, updateEntry } from './forms.mjs'
@@ -64,7 +64,7 @@ function draw() {
   $('refresh').hidden = state.preview || !!state.form
   $('browse').setAttribute('aria-pressed', String(state.browse))
   $('notice').replaceChildren()
-  if (state.error) $('notice').append(el('div', 'notice failed', state.error + (state.run && !state.browse ? ' Showing the last snapshot.' : '')))
+  if (state.error) $('notice').append(errorCard(state))
   if (state.form) {
     $('content').replaceChildren(formView(state))
     return
@@ -97,8 +97,8 @@ function reset() {
 }
 
 function select(run) {
-  Object.assign(state, { run, form: null, edit: null, requested: null, browse: false, node: null, proof: null, tab: 'Workflow', error: null,
-    trail: [], arrival: null, restoredFor: null, evidenceHistory: false, expandedQuestions: {} })
+  Object.assign(state, { run, form: null, edit: null, requested: null, browse: false, node: null, proof: null, tab: 'Workflow',
+    error: null, errorCode: null, errorChecks: null, trail: [], arrival: null, restoredFor: null, evidenceHistory: false, expandedQuestions: {} })
   window.scrollTo(0, 0)
 }
 
@@ -184,7 +184,14 @@ async function refresh(id = currentId(), manual = false) {
   const request = async input => {
     const reply = await host.request('runs.observe', input, { signal: inFlight.signal, timeoutMs: 15000 })
     if (sequence !== epoch) throw new Error('Superseded')
-    if (reply.error) throw new Error(reply.error)
+    if (reply.workspaces) state.workspaces = reply.workspaces
+    if (reply.active_workspace !== undefined) state.activeWorkspace = reply.active_workspace
+    if (reply.error) {
+      throw Object.assign(new Error(cleanErrorText(reply.error)), {
+        code: reply.code || null,
+        checks: Array.isArray(reply.checks) ? reply.checks : null
+      })
+    }
     return reply
   }
   if (manual) $('refresh').classList.add('busy')
@@ -207,7 +214,7 @@ async function refresh(id = currentId(), manual = false) {
     Object.assign(state, {
       rows: data.runs || [], setup: data.setup, skipped: data.skipped, project: data.project,
       workspaces: data.workspaces || [], activeWorkspace: data.active_workspace || null,
-      error: null, run
+      error: null, errorCode: null, errorChecks: null, run
     })
     if (!state.browse && !run && data.project && !id && !data.runs.length) return show(newRun(state), false)
     if (run) {
@@ -227,7 +234,9 @@ async function refresh(id = currentId(), manual = false) {
     }
   } catch (err) {
     if (sequence !== epoch) return
-    state.error = err.message || 'Could not reach the Giraffe worker.'
+    state.error = cleanErrorText(err.message || 'Could not reach the Giraffe worker.')
+    state.errorCode = err.code || null
+    state.errorChecks = err.checks || null
     draw()
   } finally {
     if (sequence === epoch) {
@@ -468,18 +477,28 @@ $('browse').append(icon('browse'))
 $('browse').onclick = browse
 $('refresh').append(icon('refresh'))
 $('refresh').onclick = () => state.preview || !host ? local() : refresh(currentId(), true)
+$('notice').onclick = event => {
+  const button = event.target.closest('button[data-action]')
+  if (!button || state.form?.busy) return
+  const { action } = button.dataset
+  if (action === 'retry-observe') return void refresh(currentId(), true)
+  if (action === 'switch') return state.preview ? local() : preview()
+}
 if ($('workspace')) {
   $('workspace').onchange = async event => {
     const id = event.target.value
     if (!host || !id || state.form?.busy) return
+    const wasBrowsing = state.browse
+    reset()
+    select(null)
+    Object.assign(state, { browse: wasBrowsing, rows: [], project: null, skipped: 0, query: '', setup: false })
+    $('notice').replaceChildren()
+    $('content').replaceChildren(el('p', 'opening', 'Switching workspace…'))
     try {
       const reply = await host.request('runs.select_workspace', { workspace_id: id }, { timeoutMs: 10000 })
       state.workspaces = reply.workspaces || state.workspaces
       state.activeWorkspace = reply.active_workspace || state.activeWorkspace
     } catch { /* refresh will report any error */ }
-    select(null)
-    state.browse = false
-    draw()
     void refresh(null, true)
   }
 }
@@ -567,6 +586,7 @@ $('content').onclick = event => {
   if (action === 'answer-batch') return show(runAction(state, 'answer', 'all'))
   if (['answer', 'approve', 'resume', 'promote', 'cancel', 'sync', 'project_tick'].includes(action)) return show(runAction(state, action, value))
   if (action === 'browse') return browse()
+  if (action === 'retry-observe') return void refresh(currentId(), true)
   if (action === 'switch') return state.preview ? local() : preview()
   if (action === 'select') {
     if (!state.preview) {
