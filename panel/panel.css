@@ -542,3 +542,9 @@ select.entry { min-width: 0; text-overflow: ellipsis; cursor: pointer }
   .wf-heading > strong { font-size: 13px }
   .wf-add .icon { display: none }
 }
+.step-time { flex: none; font-size: 10.5px; color: var(--dim); font-variant-numeric: tabular-nums; white-space: nowrap }
+.elapsed { font-variant-numeric: tabular-nums }
+.step-time.live, .elapsed.live { color: var(--ink); font-weight: 550 }
+.models { display: flex; flex-wrap: wrap; gap: 4px }
+.model { padding: 0 5px; border-radius: 4px; background: var(--hover); color: var(--dim); font-size: 11px }
+.model.active { color: var(--ink); font-weight: 550; outline: 1px solid currentColor }

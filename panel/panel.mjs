@@ -3,7 +3,7 @@ import { Studio } from './studio.mjs'
 import { adoptPrId, sampleLibrary, entry, choices } from './studio-model.mjs'
 import { browser, cleanErrorText, connect, el, errorCard, icon, inspect } from './view.mjs'
 import { openArtifact } from './artifact.mjs'
-import { mergeRun } from './model.mjs'
+import { elapsedSince, mergeRun } from './model.mjs'
 import { batchProgress, chooseWorkflow, formView, intent, newRun, prefer, restoreRun, runAction, updateEntry } from './forms.mjs'
 import { advance, openEdit } from './gate.mjs'
 import { analyzePreview, arrival, jumpPath, leaveLevel, levelStore, rootTrail, trailFor } from './project-model.mjs'
@@ -14,7 +14,7 @@ const state = { rows: [], workspaces: [], activeWorkspace: null, preview: false,
 let store
 try { store = levelStore(localStorage) } catch { store = levelStore({ getItem() { return null }, setItem() {} }) }
 let saveTimer
-let epoch = 0, timer, inFlight, studio, reader
+let epoch = 0, timer, inFlight, studio, reader, ticker
 let preferred = null
 try { preferred = localStorage.getItem('selected-run') } catch { /* Ephemeral frame */ }
 
@@ -28,6 +28,17 @@ function filterRuns() {
   })
   const hint = document.querySelector('.no-match')
   if (hint) hint.hidden = count > 0 || !state.query
+}
+
+// Ticks only the times the view marked live: an executing attempt in a running run. With none on screen it stops.
+function tick() {
+  const live = document.querySelectorAll('[data-live-start]')
+  if (!live.length) {
+    clearInterval(ticker)
+    ticker = null
+    return
+  }
+  for (const node of live) node.textContent = elapsedSince(Number(node.dataset.liveStart), Date.now())
 }
 
 function draw() {
@@ -77,6 +88,7 @@ function draw() {
     input?.setSelectionRange(caret, caret)
   }
   if (state.run) connect($('content'), state.run)
+  if (!ticker && document.querySelector('[data-live-start]')) ticker = setInterval(tick, 1000)
   if (editing) {
     const field = $('edit-text')
     field?.focus({ preventScroll: true })
