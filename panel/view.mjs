@@ -1,4 +1,4 @@
-import { buildReview, buildRoundText, ciProgressText, cleanBlockedReasons, cliCommandFor, debugInfo, describe, draftFor, evidenceState, groups, history, loops, names, removedIds, sandiStatus, stateOf, states, stopInfo, timeline, requirementsView, title, toolReport, usageText } from './model.mjs'
+import { attemptModels, attemptTime, buildReview, buildRoundText, ciProgressText, cleanBlockedReasons, cliCommandFor, debugInfo, describe, draftFor, evidenceState, groups, history, loops, names, removedIds, sandiStatus, stateOf, states, stopInfo, timeline, requirementsView, title, toolReport, usageText } from './model.mjs'
 import { kinds } from './studio-model.mjs'
 import { canEdit, connection, editView } from './gate.mjs'
 import { breadcrumb, childrenView } from './project-view.mjs'
@@ -86,6 +86,28 @@ export const money = value => '$' + Number(value).toFixed(2)
 const stamp = (ts, options) => new Date(ts).toLocaleString(undefined, options)
 const when = ts => stamp(ts, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
 const label = (key, value) => el('div', 'field', el('span', 'muted', key), el('span', 'value', value))
+
+// A live time carries its start so the panel can tick it; a fixed or unknown time never changes.
+// The step row shows only a known time; the attempt detail says why a time is unknown.
+function elapsed(attempt, run, now, style) {
+  const time = attemptTime(attempt, run, now)
+  if (time.unknown && style === 'step-time') return null
+  const node = el('span', style + (time.live ? ' live' : ''), time.text)
+  if (time.live) node.dataset.liveStart = String(time.start)
+  return node
+}
+
+function modelsView(attempt, run) {
+  const { now, history } = attemptModels(attempt, run)
+  const calls = history.map(row => {
+    const ended = ['failed', 'interrupted'].includes(row.state)
+    const chip = el('span', 'model' + (ended ? ' ' + row.state : ''), row.model, ended ? ' · ' + row.state : null)
+    if (row.state) chip.title = title(row.state)
+    return chip
+  })
+  return [now.length ? label('Running now', el('span', 'models', ...now.map(name => el('span', 'model active', name)))) : null,
+    calls.length ? label(calls.length === 1 ? 'Model call' : 'Model calls', el('span', 'models', ...calls)) : null]
+}
 
 // The catalog reads metadata only. A selected run has checked evidence.
 function rowStatus(row, { preview, run }) {
@@ -564,6 +586,8 @@ function detail(node, state) {
       el('code', 'identifier', attempt.attempt_id))
     if (attempt.reason) box.append(el('p', 'attempt-reason failed', attempt.reason))
     box.append(...sandiChecks(attempt))
+    box.append(label('Time', elapsed(attempt, state.run, state.now ?? Date.now(), 'elapsed')))
+    box.append(...modelsView(attempt, state.run).filter(Boolean))
     if (attempt.actor) box.append(label('By', attempt.actor))
     if (attempt.note) box.append(label('Note', attempt.note))
     if (prior && attempt.candidate_sha) box.append(label('Candidate', short(attempt.candidate_sha)))
@@ -650,6 +674,7 @@ function step(node, state) {
   const label = stopped ? 'Stopped' : removed ? states.removed : ['skipped', 'out_of_scope'].includes(place) ? states[place] : (names[node.status] || title(node.status))
   const heading = disclosure(button('step', 'step', node.id, dot, el('span', 'step-name', node.name || title(node.id)),
     node.attempts.length > 1 ? el('span', 'count', '×' + node.attempts.length) : null,
+    node.attempts.length ? elapsed(node.attempts.at(-1), state.run, state.now ?? Date.now(), 'step-time') : null,
     el('span', 'stage-status ' + place + (removed ? ' removed' : '') + (dotStatus === place ? '' : ' ' + dotStatus) + (stopped ? ' stopped' : ''), stopped ? icon('alert') : null, label),
     icon(open ? 'down' : 'arrow')), open)
   const explain = ['skipped', 'out_of_scope', 'pending', 'failed'].includes(place) || node.status === 'paused'

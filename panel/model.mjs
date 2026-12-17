@@ -41,6 +41,31 @@ function formatElapsed(seconds) {
   return `${hrs}h ${mins % 60}m`
 }
 
+// Only an attempt the core marks active, in a run that is running, counts up to now.
+export const executing = (attempt, run) => attempt?.active === true && run?.status === 'running'
+
+// Each attempt's time comes from its own recorded start and end. A missing time is reported, never filled in.
+export function attemptTime(attempt, run, now) {
+  const start = Date.parse(attempt?.started_at ?? ''), end = Date.parse(attempt?.finished_at ?? '')
+  if (Number.isFinite(start) && Number.isFinite(end)) return { text: formatElapsed((end - start) / 1000), live: false }
+  if (!Number.isFinite(start)) return { text: 'Time unknown · no start recorded', live: false, unknown: true }
+  if (executing(attempt, run)) return { text: elapsedSince(start, now), live: true, start }
+  return { text: 'Time unknown · no end recorded', live: false, unknown: true }
+}
+
+export const elapsedSince = (start, now) => formatElapsed(Math.floor((now - start) / 1000))
+
+// What the core recorded about an attempt's model calls. `now` is the models executing right now, shown only while the
+// attempt executes in a running run; `history` is every call in dispatch order. Nothing recorded means no label.
+export function attemptModels(attempt, run) {
+  const named = rows => (Array.isArray(rows) ? rows : []).map(row => typeof row === 'string' ? { model: row } : row)
+    .filter(row => typeof row?.model === 'string' && row.model.trim())
+  return {
+    now: executing(attempt, run) ? named(attempt.active_models).map(row => row.model.trim()) : [],
+    history: named(attempt?.model_history).map(row => ({ model: row.model.trim(), state: typeof row.state === 'string' ? row.state : '' }))
+  }
+}
+
 export function ciProgressText(progress) {
   if (!progress || !Number.isInteger(progress.polls)) return ''
   const poll = progress.max_polls ? `Poll ${progress.polls}/${progress.max_polls}` : `Poll ${progress.polls}`
