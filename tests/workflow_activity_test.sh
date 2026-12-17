@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+if ! command -v node >/dev/null; then
+  echo "skip: Node is required for the panel unit tests"
+  exit 0
+fi
+# Exclude panel/restore.test.mjs which imports orca/testing and runs under `orca plugin test`.
+panel_tests=()
+for f in panel/*.test.mjs; do
+  [[ "$f" == "panel/restore.test.mjs" ]] && continue
+  panel_tests+=("$f")
+done
+node --test tests/workflow_activity.test.mjs tests/tool_report.test.mjs "${panel_tests[@]}"

@@ -1,0 +1,78 @@
+# frozen_string_literal: true
+
+require_relative "command"
+require_relative "errors"
+require_relative "../../scripts/spec_audit_contract"
+
+module Giraffe
+  # Each proof starts from a fresh checkout. A spec catches a mutation only if the same command passed without it.
+  class MutationRunner
+    Target = Data.define(:worktree, :candidate)
+
+    def initialize(git:, checks:, target:, production: default_production(target))
+      @git, @checks, @target, @production = git, checks, target, production
+      @baselines = {}
+    end
+
+    def default_production(target)
+      ->(path) { PrGraph::SpecAuditContract.production_source?(path, root: target.worktree) }
+    end
+    private :default_production
+
+    def prove(patch, command:)
+      refuse_new_files!(patch)
+      baseline = baselines[command] ||= unmutated!(command)
+      proof_result(baseline, mutation: run_mutation(patch, command: command))
+    end
+
+    private
+
+    attr_reader :git, :checks, :target, :production, :baselines
+
+    # A new file ignored by Git would not appear in the applied tree's status.
+    def refuse_new_files!(patch)
+      refuse!(git.patch_paths(target.worktree, patch: patch) - git.tracked_paths(target.worktree))
+    end
+
+    def run_mutation(patch, command:)
+      git.at_commit(target.worktree, sha: target.candidate) do |tree|
+        apply_mutation(tree, patch: patch)
+        run(tree, command: command)
+      end
+    end
+
+    # A patch can modify or undo a change left behind by a checkout hook.
+    def apply_mutation(tree, patch:)
+      before = git.changed_file_states(tree)
+      git.apply(tree, patch: patch)
+      changed = changed_paths(before, after: git.changed_file_states(tree))
+      raise InvalidOutput, "mutation changed nothing" if changed.empty?
+      refuse!(changed.reject(&production))
+    end
+
+    def changed_paths(before, after:)
+      (before.keys | after.keys).select { |path| before.fetch(path, :unchanged) != after.fetch(path, :unchanged) }
+    end
+
+    def refuse!(outside)
+      raise InvalidOutput, "mutation must change existing production source only: #{outside.join(', ')}" if outside.any?
+    end
+
+    def unmutated!(command)
+      result = git.at_commit(target.worktree, sha: target.candidate) { |tree| run(tree, command: command) }
+      return result if result["exit_code"].zero?
+      raise BaselineFailed, "#{command.join(' ')} fails from a clean checkout with no mutation applied " \
+                            "(exit #{result['exit_code']}): #{Command.tail(result['excerpt'])}"
+    end
+
+    def proof_result(baseline, mutation:)
+      return mutation.merge("result" => "skipped", "baseline_skipped" => true) if skipped?(baseline)
+      return mutation.merge("result" => "fail") unless mutation["exit_code"].zero?
+      mutation.merge("result" => skipped?(mutation) ? "skipped" : "pass")
+    end
+
+    def skipped?(check) = check["test_summary"].to_a.any? { |suite| suite["skips"].to_i.positive? }
+
+    def run(tree, command:) = checks.run(tree, commands: [command]).first
+  end
+end

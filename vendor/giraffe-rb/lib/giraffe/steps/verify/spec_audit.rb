@@ -1,0 +1,66 @@
+# frozen_string_literal: true
+
+require_relative "../../mutation_runner"
+require_relative "../../workflows/skipped_inputs"
+require_relative "../../../../scripts/spec_audit_contract"
+require_relative "mutation_proofs"
+require_relative "spec_command"
+
+module Giraffe
+  module Steps
+    class Verify
+      # The model's audit of the specs a candidate adds or changes, with each mutation it proposes proved by running it.
+      class SpecAudit
+        def initialize(context, candidate:, changed_paths: PrGraph::SpecAuditContract.method(:changed_spec_paths))
+          @context, @candidate, @changed_paths = context, candidate, changed_paths
+        end
+
+        # The spec audit section, and beside it the full command results: the shared contract consumes its fixed
+        # fields, so those results are not reported as model-authored mutation verdicts.
+        def call
+          section = {"candidate_sha" => candidate, "base_sha" => context.base_sha, "specs" => []}
+          return section, [] if paths.empty?
+          context.ask("spec_audit", inputs: inputs) { |output| accept(section, specs: output.fetch("specs")) }
+        end
+
+        private
+
+        attr_reader :context, :candidate, :changed_paths
+
+        def paths = @paths ||= changed_paths.call(context.worktree, base_sha: context.base_sha, candidate: candidate)
+
+        def inputs
+          test_plan = Workflows::SkippedInputs.artifact(context, family: "test_plan", stage: "PLAN")
+          {"test_plan" => test_plan, "diff" => context.git.diff(context.worktree, base: context.base_sha), "changed_specs" => paths}.compact
+        end
+
+        # Inside the model call, so that a spec the audit cannot stand behind is refused and asked again.
+        def accept(section, specs:)
+          context.spec_audit_contract.validate_proposal!(specs, candidate_sha: section["candidate_sha"], base_sha: context.base_sha, spec_paths: paths)
+          proofs = prove(specs)
+          audit = section.merge("specs" => specs.zip(proofs).map { |spec, proof| audited(spec, proof: proof) })
+          context.spec_audit_contract.validate_shape!({"spec_audit" => audit}, candidate_sha: candidate, base_sha: context.base_sha, spec_paths: paths)
+          [audit, proofs]
+        end
+
+        # What the audit records of a spec: a mutation it still passes under is one it did not catch.
+        def audited(spec, proof:)
+          spec.slice("ref", "behavior").merge("classes" => spec.fetch("classes") - ["passes_without_change"],
+                                            "mutation" => {"change" => spec.fetch("patch"), "result" => proof.fetch("result")})
+        end
+
+        def prove(specs)
+          MutationProofs.new(runner: runner, worktree: context.worktree, paths: paths, spec_command: spec_command).call(specs)
+        end
+
+        def runner
+          target = MutationRunner::Target.new(worktree: context.worktree, candidate: candidate)
+          MutationRunner.new(git: context.git, checks: context.checks, target: target)
+        end
+
+        # The context has no reader for the configuration, so it comes from the run, as the mixins read it.
+        def spec_command = SpecCommand.new(context.run.config["spec_command"])
+      end
+    end
+  end
+end

@@ -1,0 +1,31 @@
+name: test
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  plugin:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: ruby/setup-ruby@651ff0d62c5c79bed6d53ec518387aae20e72c1a # v1.329.0
+        with:
+          ruby-version: "3.4"
+      - name: Verify self-bundled giraffe-rb boots cleanly with RUBYLIB alone
+        run: |
+          env -u BUNDLE_GEMFILE -u RUBYOPT -u GEM_HOME -u GEM_PATH \
+            RUBYLIB="$PWD/vendor/giraffe-rb/lib:$PWD/vendor/gems/json_schemer/lib:$PWD/vendor/gems/hana/lib:$PWD/vendor/gems/regexp_parser/lib:$PWD/vendor/gems/simpleidn/lib" \
+            ruby "$PWD/vendor/giraffe-rb/bin/giraffe" --help >/dev/null
+      - name: Build standalone preview HTML
+        run: node scripts/orca_preview.mjs > "$RUNNER_TEMP/preview.html"
+      - name: Run panel and bridge unit tests
+        run: bash tests/workflow_activity_test.sh
+      - name: Run headless Chrome panel test
+        run: bash tests/orca_panel_test.sh

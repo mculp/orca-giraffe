@@ -1,0 +1,128 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { delimiter, join } from 'node:path'
+import { bundledPaths, controllerEnvironment, controllerOptions, discoverRuby } from '../bridge.mjs'
+import { pullRequest } from './pull-request.mjs'
+import { stateOf } from './model.mjs'
+import { samplePrReview, samplePrRun, samples } from './sample.mjs'
+import { adoptPrId, entry, sampleLibrary } from './studio-model.mjs'
+
+test('self-bundled RUBYLIB isolates controller from Bundler and gem env vars', () => {
+  const bundled = bundledPaths()
+  assert.equal(bundled.available, true)
+  assert.ok(bundled.cli.endsWith(join('vendor', 'giraffe-rb', 'bin', 'giraffe')))
+  assert.equal(bundled.libDirs.length, 5)
+
+  const source = {
+    HOME: '/tmp/home',
+    PATH: '/Users/dev/.local/share/mise/shims:/usr/bin:/bin',
+    BUNDLE_GEMFILE: '/repo/Gemfile',
+    RUBYOPT: '-rbundler/setup',
+    GEM_HOME: '/repo/.gems',
+    GEM_PATH: '/repo/.gems',
+    BUNDLE_PATH: '/repo/vendor/bundle',
+    GH_TOKEN: 'gh-tok',
+    ANTHROPIC_API_KEY: 'ant-key'
+  }
+  const env = controllerEnvironment('/Users/dev/.local/share/mise/installs/ruby/3.4.2/bin/ruby', { action: 'observe' }, source, { bundled: true, libDirs: bundled.libDirs })
+  assert.equal(env.RUBYLIB, bundled.libDirs.join(delimiter))
+  for (const stripped of ['BUNDLE_GEMFILE', 'RUBYOPT', 'GEM_HOME', 'GEM_PATH', 'BUNDLE_PATH', 'GH_TOKEN', 'ANTHROPIC_API_KEY']) {
+    assert.equal(env[stripped], undefined, `${stripped} must be unset for bundled isolation`)
+  }
+})
+
+test('PATH appends dirname(ruby) rather than prepending it so repo shims are never shadowed', () => {
+  const source = {
+    HOME: '/tmp/home',
+    PATH: '/Users/dev/.local/share/mise/shims:/Users/dev/.rbenv/shims:/usr/bin:/bin'
+  }
+  const ruby = '/Users/dev/.local/share/mise/installs/ruby/3.4.2/bin/ruby'
+  const rubyDir = '/Users/dev/.local/share/mise/installs/ruby/3.4.2/bin'
+  const env = controllerEnvironment(ruby, { action: 'observe' }, source, { bundled: true })
+  const parts = env.PATH.split(delimiter)
+  assert.equal(parts[0], '/Users/dev/.local/share/mise/shims')
+  assert.equal(parts[1], '/Users/dev/.rbenv/shims')
+  assert.equal(parts.at(-1), rubyDir)
+})
+
+test('discoverRuby skips macOS /usr/bin/ruby, requires >= 3.3.0, and prefers 3.4.x over 4.0 and 3.3', async () => {
+  const versions = new Map([
+    ['/usr/bin/ruby', { major: 2, minor: 6, patch: 10 }],
+    ['/opt/ruby-3.2/bin/ruby', { major: 3, minor: 2, patch: 6 }],
+    ['/opt/ruby-3.3.6/bin/ruby', { major: 3, minor: 3, patch: 6 }],
+    ['/opt/ruby-3.4.1/bin/ruby', { major: 3, minor: 4, patch: 1 }],
+    ['/opt/ruby-3.4.2/bin/ruby', { major: 3, minor: 4, patch: 2 }],
+    ['/opt/ruby-4.0.0/bin/ruby', { major: 4, minor: 0, patch: 0 }]
+  ])
+  const probed = []
+  const fakeProbe = async candidate => {
+    probed.push(candidate)
+    const v = versions.get(candidate)
+    if (!v || !(v.major > 3 || (v.major === 3 && v.minor >= 3))) return null
+    return { path: candidate, version: v }
+  }
+
+  const picked34 = await discoverRuby({
+    platform: 'darwin',
+    candidates: [...versions.keys()],
+    probe: fakeProbe
+  })
+  assert.equal(picked34, '/opt/ruby-3.4.2/bin/ruby')
+  assert.ok(!probed.includes('/usr/bin/ruby'), 'macOS system ruby must be skipped without probing')
+
+  const pickedHighest = await discoverRuby({
+    platform: 'darwin',
+    candidates: ['/opt/ruby-3.2/bin/ruby', '/opt/ruby-3.3.6/bin/ruby', '/opt/ruby-4.0.0/bin/ruby'],
+    probe: fakeProbe
+  })
+  assert.equal(pickedHighest, '/opt/ruby-4.0.0/bin/ruby')
+
+  const picked33 = await discoverRuby({
+    platform: 'darwin',
+    candidates: ['/opt/ruby-3.2/bin/ruby', '/opt/ruby-3.3.6/bin/ruby'],
+    probe: fakeProbe
+  })
+  assert.equal(picked33, '/opt/ruby-3.3.6/bin/ruby')
+
+  const none = await discoverRuby({
+    platform: 'darwin',
+    candidates: ['/usr/bin/ruby', '/opt/ruby-3.2/bin/ruby'],
+    probe: fakeProbe
+  })
+  assert.equal(none, null)
+})
+
+test('pullRequest parser and Adopt PR preview produce pinned PR reviews and runs', () => {
+  assert.deepEqual(pullRequest('#42'), { number: 42 })
+  assert.deepEqual(pullRequest('example/storefront#42'), { number: 42, repository: 'example/storefront' })
+  assert.deepEqual(pullRequest('https://github.com/example/storefront/pull/42/files?w=1'), { number: 42, repository: 'example/storefront' })
+  assert.equal(pullRequest('GIR-42'), null)
+  assert.equal(pullRequest('PR-42'), null)
+
+  const library = sampleLibrary()
+  const adopt = entry(library, adoptPrId).plan
+  const review = samplePrReview({ number: 42, repository: 'example/storefront' }, { github_repo: 'example/storefront', pr_base: 'main' }, adopt)
+  assert.equal(review.ticket.id, 'PR-42')
+  assert.equal(review.pull_request.number, 42)
+  const run = samplePrRun(review)
+  assert.equal(run.status, 'planned')
+  assert.equal(run.ticket.pull_request.head_sha, review.pull_request.head_sha)
+})
+
+test('gh credentials and 30s timeout apply to pull request reviews only', () => {
+  const signal = new AbortController().signal
+  const prQuery = { action: 'review', pull_request: { number: 42 } }
+  assert.deepEqual(controllerOptions('review', signal, prQuery), { signal, timeout: 30000 })
+  assert.deepEqual(controllerOptions('review', signal, { action: 'review', ticket: { id: 'GIR-1' } }), { signal, timeout: 12000 })
+  const prEnv = controllerEnvironment(null, prQuery, { GH_TOKEN: 'gh-tok', ANTHROPIC_API_KEY: 'ant-key', PATH: '/usr/bin' }, { bundled: true })
+  assert.equal(prEnv.GH_TOKEN, 'gh-tok')
+  assert.equal(prEnv.ANTHROPIC_API_KEY, undefined)
+})
+
+test('runtime REPRODUCE not_applicable state resolves as skipped with reason', () => {
+  const reason = 'Ticket triage identifies a feature, not a reported defect.'
+  const node = { id: 'REPRODUCE', status: 'completed', run_state: 'skipped', reason, skip: { rule: 'not_applicable', reason } }
+  const resolved = stateOf(node, samples[1])
+  assert.equal(resolved.state, 'skipped')
+  assert.equal(resolved.reason, reason)
+})
