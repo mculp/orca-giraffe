@@ -6,6 +6,7 @@ require_relative "build_interruptions"
 require_relative "call_ledger"
 require_relative "schema"
 require_relative "git"
+require_relative "run_guard"
 require_relative "runners/task"
 require_relative "sandbox/claude_shell"
 require_relative "model/request"
@@ -20,21 +21,22 @@ module Giraffe
 
     def initialize(run, runner:, git: Git.new, ledger: CallLedger.new(run))
       @run, @runner, @git, @ledger = run, runner, git, ledger
-      @options = nil
+      @options, @run_guard, @refuse_questions = nil, nil, nil
     end
 
     # Returns the output, or with a block, what the block returns after saving or refusing it. A refused
     # output from a fresh call is asked for once more with the refusal reason before pausing; a kept
     # output that fails validation is refused without paying again.
-    def call(request, &accept)
+    def call(request, refuse_questions: nil, &accept)
+      @refuse_questions = refuse_questions
       key = request.key(head: git.head(request.cwd), answers: run.state["answers"], grant: granted_turns(request))
       kept = ledger.output(key)
       return deliver({"output" => kept, "reservation" => ledger.reservation(key)}, request: request, key: key, &accept) if kept
       deliver_or_retry(paid_call(request, key: key), request: request, key: key, &accept)
     end
 
-    def begin_attempt(attempt, options: {})
-      @options = options
+    def begin_attempt(attempt, options: {}, guard: nil)
+      @options, @run_guard = options, guard
       ledger.retire_outcomes(attempt)
     end
 
@@ -42,7 +44,7 @@ module Giraffe
 
     private
 
-    attr_reader :run, :runner, :git, :ledger, :options
+    attr_reader :run, :runner, :git, :ledger, :options, :run_guard, :refuse_questions
 
     def prompt(request, refusal:)
       profiles = run.config["profiles"].fetch("instructions", []) + run.config["profiles"].fetch(request.role, [])
@@ -58,11 +60,14 @@ module Giraffe
     end
 
     def paid_call(request, key:)
+      active_guard.check_call!(role: request.role)
       limit = budget
       task = request.for_runner(prompt: prompt(request, refusal: ledger.refusal(key)), budget: limit).with(model: options&.dig("model"), profile: tool_profile(request))
       task = task.with(max_turns: effective_turns(granted_turns(request))) if granted_turns(request)
       guarded(request) { billed(key, request: request, limit: limit) { runner.call(task) } }
     end
+
+    def active_guard = run_guard.nil? ? RunGuard.new(run, ledger: ledger) : run_guard
 
     # A writer in one of config["shell_roles"] gets a shell, in Claude Code's sandbox.
     def tool_profile(request)
@@ -121,14 +126,16 @@ module Giraffe
     end
 
     def accept_output(output, request:, key:, reservation:)
-      keep(output, request: request, key: key, reservation: reservation)
+      Schema.validate!(output, schema: request.schema)
+      refuse_questions!(output, request: request)
+      ledger.keep(key, request: request, output: output, reservation: reservation) unless ledger.output(key)
       park_on_questions!(output, request: request, key: key)
       block_given? ? yield(output) : output
     end
 
-    def keep(output, request:, key:, reservation:)
-      Schema.validate!(output, schema: request.schema)
-      ledger.keep(key, request: request, output: output, reservation: reservation) unless ledger.output(key)
+    def refuse_questions!(output, request:)
+      return unless refuse_questions && output.fetch("questions").any?
+      raise InvalidOutput, refuse_questions
     end
 
     def park_on_questions!(output, request:, key:)

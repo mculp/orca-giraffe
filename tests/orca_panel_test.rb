@@ -656,11 +656,17 @@ check = <<~'HTML'
     }
   </script>
   <script type="module">
+    const pageErrors = []
+    window.addEventListener('error', e => pageErrors.push(e.message || 'error'))
+    window.addEventListener('unhandledrejection', e => pageErrors.push(String(e.reason || 'rejection')))
+    const origError = console.error.bind(console)
+    console.error = (...args) => { pageErrors.push(args.map(String).join(' ')); origError(...args) }
     // Static imports participate in page load. A dynamic import can lose
     // the race to Chrome's virtual clock before the first assertion runs.
     import './panel.mjs'
     try {
       await window.checkPanel()
+      if (pageErrors.length) throw new Error('console/page errors: ' + pageErrors.join('; '))
       parent.document.body.dataset.result = 'pass'
     } catch (error) { parent.document.body.dataset.result = error.message }
   </script>
@@ -680,19 +686,22 @@ Dir.mktmpdir("giraffe-panel") do |dir|
   FileUtils.cp_r(panel_dir, dir)
   page = File.join(dir, "panel/index.html")
   File.write(page, File.read(page, encoding: "UTF-8").sub(%r{<script type="module".*?</script>}) { check }, encoding: "UTF-8")
-  wrapper = File.join(dir, "test.html")
-  # The panel reports directly when its last assertion settles. Sampling it
-  # on a timer in the parent can miss a late module import in the frame.
-  File.write(wrapper, '<!doctype html><body><iframe src="panel/index.html" width="270" height="780"></iframe>', encoding: "UTF-8")
-  flags = %W[--headless=new --mute-audio --disable-gpu --no-first-run --no-default-browser-check --user-data-dir=#{dir}/profile
-             --allow-file-access-from-files --virtual-time-budget=6000 --dump-dom]
-  begin
-    dom, errors, status = ScreenFit.run_chrome([*flags, "file://#{wrapper}"])
-  rescue ScreenFit::TimeoutError => e
-    abort("Chrome timed out: #{e.message}")
+  [[270, 844], [1280, 800]].each do |width, height|
+    wrapper = File.join(dir, "test-#{width}x#{height}.html")
+    profile = File.join(dir, "profile-#{width}x#{height}")
+    # The panel reports directly when its last assertion settles. Sampling it
+    # on a timer in the parent can miss a late module import in the frame.
+    File.write(wrapper, "<!doctype html><body><iframe src=\"panel/index.html\" width=\"#{width}\" height=\"#{height}\"></iframe>", encoding: "UTF-8")
+    flags = %W[--headless=new --mute-audio --disable-gpu --no-first-run --no-default-browser-check --user-data-dir=#{profile}
+               --allow-file-access-from-files --virtual-time-budget=6000 --dump-dom]
+    begin
+      dom, errors, status = ScreenFit.run_chrome([*flags, "file://#{wrapper}"])
+    rescue ScreenFit::TimeoutError => e
+      abort("Chrome timed out at #{width}x#{height}: #{e.message}")
+    end
+    abort("Chrome failed at #{width}x#{height}: #{errors}") unless status&.success?
+    result = dom[/<body data-result="(.*?)">/, 1]
+    abort("Orca panel check failed at #{width}x#{height}: #{result || 'no response from the frame'}") unless result == "pass"
   end
-  abort("Chrome failed: #{errors}") unless status&.success?
-  result = dom[/<body data-result="(.*?)">/, 1]
-  abort("Orca panel check failed: #{result || 'no response from the frame'}") unless result == "pass"
-  puts "ok: 270px Orca sidebar supports inspection, artifact reads, Studio, preview, launch, retry, answers, approval, resume, cancellation and draft PRs"
+  puts "ok: 270x844 and 1280x800 Orca panels support inspection, artifact reads, Studio, preview, launch, retry, answers, approval, resume, cancellation, Adopt PR and delivered completion with 0 console/page errors"
 end

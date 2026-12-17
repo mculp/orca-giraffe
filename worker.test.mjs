@@ -1,10 +1,11 @@
 import { assert, mockHost, mountWorker, test } from 'orca/testing'
 import { randomUUID } from 'node:crypto'
+import { execFileSync } from 'node:child_process'
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import * as worker from './worker.mjs'
-import { buildReview, debugInfo, evidenceState, groups, history, loops, mergeRun, stopInfo } from './panel/model.mjs'
+import { buildReview, debugInfo, evidenceState, groups, history, loops, mergeRun, stateOf, stopInfo } from './panel/model.mjs'
 import { pullRequest } from './panel/pull-request.mjs'
 import { entry, layout, sampleLibrary, saveSample } from './panel/studio-model.mjs'
 import { samples } from './panel/sample.mjs'
@@ -857,6 +858,163 @@ test('zero-config bundled engine executes observe with empty giraffePath and emp
     const reply = await instance.request('runs.observe', {})
     assert.equal(reply.schema_version, 1)
     assert.deepEqual(reply.runs, [])
+  } finally {
+    await instance.deactivate()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('zero-config empty settings {} discovers .giraffe/config.yml, presets, removed/skipped states, artifacts, and completion via bundled core', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'giraffe-zero-config-e2e-'))
+  const repo = join(dir, 'app')
+  const git = (...args) => execFileSync('git', ['-C', repo, ...args], { stdio: 'ignore' })
+  mkdirSync(join(repo, '.giraffe'), { recursive: true })
+  execFileSync('git', ['init', '-q', '-b', 'main', repo], { stdio: 'ignore' })
+  writeFileSync(join(repo, '.gitignore'), '.giraffe/\n')
+  git('add', '.gitignore')
+  git('-c', 'user.name=Test', '-c', 'user.email=test@example.test', '-c', 'core.hooksPath=/dev/null', '-c', 'commit.gpgsign=false', 'commit', '-q', '-m', 'base')
+  git('remote', 'add', 'origin', 'https://github.com/example/demo.git')
+  writeFileSync(join(repo, '.giraffe/config.yml'), [
+    'base: main',
+    'github_repo: example/demo',
+    'store: local',
+    'runner: scripted',
+    'script: script.json',
+    'checks:',
+    '  - ["true"]',
+    'spec_command:',
+    '  - ruby',
+    '  - "{spec}"',
+    ''
+  ].join('\n'))
+  writeFileSync(join(repo, '.giraffe/script.json'), JSON.stringify({
+    triage: [{
+      questions: [],
+      summary: 'Feature work with no bug to reproduce',
+      ui: false,
+      bug: false,
+      outcome_register: {
+        why: 'Verify zero-config bundled flow.',
+        actors: [{ id: 'actor:user', situation: 'Operator opening Giraffe.' }],
+        positive_postconditions: [{ id: 'outcome:ready', statement: 'Giraffe discovers config automatically.' }],
+        negative_face: [{ id: 'constraint:safe', statement: 'No manual paths required.' }],
+        declared_gaps: []
+      }
+    }],
+    plan: [{
+      questions: [],
+      implementation_plan: {
+        steps: [{
+          id: 'step:1',
+          classification: 'EXTEND',
+          intent: 'Add zero-config wiring.',
+          outcome_ids: ['outcome:ready', 'constraint:safe'],
+          evidence: [
+            { role: 'adjacent_mechanism', kind: 'codebase', ref: '.gitignore:1', claim: 'Config lives under .giraffe/' },
+            { role: 'authorization', kind: 'codebase', ref: '.gitignore:1', claim: 'Local workspace access only' }
+          ]
+        }]
+      },
+      test_plan: {
+        coverage: [
+          { outcome_id: 'outcome:ready', status: 'planned', planned_node: 'VERIFY', strategy: 'Run unit test' },
+          { outcome_id: 'constraint:safe', status: 'planned', planned_node: 'VERIFY', strategy: 'Verify zero-config isolation' }
+        ]
+      },
+      ui: false
+    }]
+  }))
+
+  const lookup = async id => ({ id, title: 'Zero-config feature run', description: 'Verify bundled zero-config flow.' })
+  const host = mockHost({
+    settings: {},
+    results: {
+      'workspace.list': {
+        workspaces: [{ id: 'ws-demo', kind: 'worktree', name: 'demo', path: repo, branch: 'main', hostId: 'local' }],
+        truncated: false
+      },
+      'workspace.readContext': { workspaceId: 'ws-demo', displayName: 'demo', branch: 'main', terminals: [] }
+    }
+  })
+
+  const instance = await mountWorker({ default: orca => worker.register(orca, lookup) }, { host })
+  const send = (action, data) => instance.request('runs.' + action, data)
+  try {
+    // 1. Control: workflows library exposes presets, Adopt PR, and custom node kind with empty settings.
+    const lib = await send('workflows', {})
+    const ids = lib.entries.map(e => e.template.id)
+    for (const expected of ['default', 'giraffe-draft-pr', 'giraffe-project-prototype', 'giraffe-project-stack', 'adopt-pr']) {
+      assert.ok(ids.includes(expected), `bundled workflows must include ${expected}`)
+    }
+    assert.ok(Array.isArray(lib.catalog.before.custom), 'catalog.before.custom must be advertised')
+
+    // 2. Save a custom workflow removing INVESTIGATE and finishing at PLAN.
+    const saved = await send('save_workflow', {
+      revision: lib.revision,
+      template: {
+        id: 'lean-plan', name: 'Lean plan', scope: 'personal', parent: 'default', version: 0,
+        finish: 'PLAN', removed: ['INVESTIGATE'], settings: {}, nodes: []
+      }
+    })
+    assert.ok(saved.entries.some(e => e.template.id === 'lean-plan'))
+
+    // 3. Review + start a real scripted run via bundled core with empty settings.
+    const review = await send('review', { issue: 'DEMO-77', workflow_id: 'lean-plan' })
+    assert.equal(review.ticket.id, 'DEMO-77')
+    assert.deepEqual(review.workflow.removed, ['INVESTIGATE'])
+
+    const started = await send('start', {
+      issue: 'DEMO-77', workflow_id: 'lean-plan',
+      request_id: review.request_id, fingerprint: review.fingerprint
+    })
+    assert.equal(started.status, 'accepted')
+
+    // 4. Poll observe until the detached bundled writer finishes PLAN.
+    let observed = null
+    for (let i = 0; i < 60; i++) {
+      observed = await send('observe', { id: started.run_id })
+      if (observed.run?.terminal || observed.run?.status === 'planned') break
+      await new Promise(resolve => setTimeout(resolve, 100))
+    }
+    assert.equal(observed.run.status, 'planned')
+    assert.equal(observed.active_workspace.id, 'ws-demo')
+
+    // Verify removed stage (INVESTIGATE) resolves as Removed (never Blocked) and REPRODUCE not_applicable as Skipped.
+    const invNode = observed.run.nodes.find(n => n.id === 'INVESTIGATE')
+    assert.ok(invNode, 'INVESTIGATE node present in snapshot')
+    const invState = stateOf(invNode, observed.run)
+    assert.equal(invState.state, 'out_of_scope')
+    assert.equal(invState.removed, true)
+    assert.notEqual(invNode.status, 'blocked')
+
+    const reproNode = observed.run.nodes.find(n => n.id === 'REPRODUCE')
+    assert.ok(reproNode, 'REPRODUCE node present in snapshot')
+    const reproState = stateOf(reproNode, observed.run)
+    assert.equal(reproState.state, 'skipped')
+
+    // 5. Read a real saved artifact via bundled core.
+    const triageArt = observed.run.nodes.find(n => n.id === 'TRIAGE')?.artifacts?.[0]
+    assert.ok(triageArt?.artifact_id, 'TRIAGE recorded an artifact')
+    const art = await send('artifact', { id: started.run_id, artifact_id: triageArt.artifact_id })
+    assert.equal(art.family, 'triage_brief')
+    assert.equal(art.content_sha256, triageArt.content_sha256)
+
+    // 6. Verify completion.json beside the run journal surfaces on observe.
+    const runDir = join(repo, '.giraffe', 'runs', started.run_id)
+    writeFileSync(join(runDir, 'completion.json'), JSON.stringify({
+      status: 'delivered',
+      message: 'Run complete: https://github.com/example/demo/pull/77',
+      pr_url: 'https://github.com/example/demo/pull/77',
+      ticket: 'DEMO-77',
+      model_calls: 2,
+      cost_usd: 0.42,
+      duration_seconds: 12,
+      red_edges: 0,
+      journal: join(runDir, 'run.jsonl')
+    }))
+    const withCompletion = await send('observe', { id: started.run_id })
+    assert.equal(withCompletion.run.completion?.pr_url, 'https://github.com/example/demo/pull/77')
+    assert.equal(withCompletion.run.completion?.model_calls, 2)
   } finally {
     await instance.deactivate()
     rmSync(dir, { recursive: true, force: true })
