@@ -1,9 +1,9 @@
 {
-  "core_revision": "f8a116f6bafbfda60e54a3e8c720beaa46b705f5",
+  "core_revision": "29b4d2f81ae5cdfd1d5adae7f6b2507b20ba08ee",
   "gems": {
     "json_schemer": "2.5.0",
     "hana": "1.3.7",
-    "regexp_parser": "2.13.1",
+    "regexp_parser": "2.13.4",
     "simpleidn": "0.3.0"
   }
 }
