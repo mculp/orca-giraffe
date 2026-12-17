@@ -297,7 +297,7 @@ textarea.entry { display: block; min-height: 115px; resize: vertical }
 .primary:focus-visible { outline-color: var(--ink); outline-offset: 3px }
 .destructive { background: var(--red) }
 .prompt { border-top: 1px solid var(--line); margin: 15px 0; padding-top: 15px }
-.opening { color: var(--dim); padding: 18px var(--pad) }
+.opening, #content > p:not([class]) { color: var(--dim); font-size: 12.5px; padding: 14px var(--pad) }
 @media (max-width: 285px) {
   #new { font-size: 11px; gap: 3px; min-height: 24px }
   #source:not(.sample) { font-size: 9.5px; flex-shrink: 0 }

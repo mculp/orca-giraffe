@@ -249,7 +249,7 @@ function completionNotice(completion) {
     stats.red_edges != null ? 'red edges ' + stats.red_edges : null
   ].filter(Boolean)
   const box = el('div', 'notice success completion', el('strong', '', completion.message || 'Run complete'))
-  if (completion.pr_url) box.append(el('div', 'completion-url', completion.pr_url))
+  if (completion.pr_url && !(completion.message || '').includes(completion.pr_url)) box.append(el('div', 'completion-url', completion.pr_url))
   if (parts.length) box.append(el('div', 'muted', parts.join(' · ')))
   if (completion.journal) box.append(el('code', 'identifier completion-journal', completion.journal))
   return box
@@ -674,7 +674,7 @@ function workflow(state) {
   const graph = el('div', 'graph')
   const allRemoved = buckets.out_of_scope.length > 0 && buckets.out_of_scope.every(node => stateOf(node, run).removed)
   const sections = [['completed', 'Done'], ['failed', 'Failed'], ['running', 'Running now'], ['pending', 'Pending'],
-    ['out_of_scope', allRemoved ? 'Removed' : 'Out of this run’s scope'], ['skipped', 'Skipped']]
+    ['skipped', 'Skipped'], ['out_of_scope', allRemoved ? 'Removed' : 'Out of this run’s scope']]
   for (const [key, label] of sections) {
     if (!buckets[key].length) continue
     graph.append(el('h3', 'group ' + key, label, el('span', 'muted', buckets[key].length)),

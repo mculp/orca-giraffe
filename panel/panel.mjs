@@ -133,7 +133,7 @@ function go(id, label, options = {}) {
   select(null)
   state.trail = trail
   state.pending = pending
-  $('content').replaceChildren(el('p', 'hint', 'Reading run…'))
+  $('content').replaceChildren(el('p', 'opening', 'Reading run…'))
   void refresh(id, true)
 }
 
@@ -571,7 +571,7 @@ $('content').onclick = event => {
   if (action === 'select') {
     if (!state.preview) {
       select(null)
-      $('content').replaceChildren(el('p', 'hint', 'Reading run…'))
+      $('content').replaceChildren(el('p', 'opening', 'Reading run…'))
       return refresh(value, true)
     }
     select(samples.find(r => r.run_id === value))
