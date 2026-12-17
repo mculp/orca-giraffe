@@ -1,4 +1,4 @@
-import { buildReview, buildRoundText, ciProgressText, cliCommandFor, debugInfo, describe, draftFor, evidenceState, groups, history, loops, names, sandiStatus, stateOf, states, stopInfo, timeline, requirementsView, title, toolReport, usageText } from './model.mjs'
+import { buildReview, buildRoundText, ciProgressText, cleanBlockedReasons, cliCommandFor, debugInfo, describe, draftFor, evidenceState, groups, history, loops, names, removedIds, sandiStatus, stateOf, states, stopInfo, timeline, requirementsView, title, toolReport, usageText } from './model.mjs'
 import { kinds } from './studio-model.mjs'
 import { canEdit, connection, editView } from './gate.mjs'
 import { breadcrumb, childrenView } from './project-view.mjs'
@@ -433,8 +433,11 @@ function blockingFindingsList(findings) {
 function detail(node, state) {
   const box = el('section', 'detail')
   const name = id => state.run.nodes.find(n => n.id === id)?.name || title(id)
+  const { state: place, removed } = stateOf(node, state.run)
+  const gone = removedIds(state.run)
+  const deps = removed ? [] : (node.dependencies || []).filter(id => !gone.has(id))
   if (node.kind) box.append(label('Type', kinds[node.kind]?.[0] || title(node.kind)))
-  if (node.dependencies.length) box.append(label('Requires', node.dependencies.map(name).join(', ')))
+  if (deps.length) box.append(label('Requires', deps.map(name).join(', ')))
   if (node.id === 'BUILD' && state.run.nodes.some(n => n.id === 'SELF-REVIEW' && n.status === 'retired')) {
     box.append(el('p', 'muted', 'Self review runs inside Build.'))
   }
@@ -445,8 +448,8 @@ function detail(node, state) {
     if (node.usage.roles?.length > 1) box.append(usageRoles(node.usage.roles))
   }
   if (node.ci_progress) box.append(label('CI polling', ciProgressText(node.ci_progress)))
-  if (['blocked', 'changes_requested'].includes(node.status)) {
-    for (const reason of node.blocked_reasons) box.append(el('p', 'reason', reason))
+  if (!removed && !['out_of_scope', 'skipped'].includes(place) && ['blocked', 'changes_requested'].includes(node.status)) {
+    for (const reason of cleanBlockedReasons(node, state.run)) box.append(el('p', 'reason', reason))
   }
   if (node.build_commits?.length) box.append(buildCommitsList(node.build_commits))
   if (node.blocking_findings?.length) box.append(blockingFindingsList(node.blocking_findings))
@@ -536,22 +539,22 @@ function step(node, state) {
     node = { ...node, status: state.preview ? 'simulated' : 'unconfirmed' }
   }
   const open = state.node === node.id
-  const { state: place, reason } = stateOf(node, state.run)
+  const { state: place, reason, removed } = stateOf(node, state.run)
   const stopped = node.status === 'paused' && Boolean(stopInfo(state.run)?.stopped)
   const dotStatus = ['skipped', 'out_of_scope'].includes(place) ? place : node.status
   const mark = stopped ? 'alert' :
     {completed: 'check', failed: 'close', changes_requested: 'close', waiting_for_answers: 'alert', paused: 'stop', cancelled: 'close'}[dotStatus]
   const dot = el('span', 'dot ' + dotStatus + (place === 'completed' || place === dotStatus ? '' : ' ' + place) + (stopped ? ' stopped' : ''), mark ? icon(mark) : null)
-  const label = stopped ? 'Stopped' : ['skipped', 'out_of_scope'].includes(place) ? states[place] : (names[node.status] || title(node.status))
+  const label = stopped ? 'Stopped' : removed ? states.removed : ['skipped', 'out_of_scope'].includes(place) ? states[place] : (names[node.status] || title(node.status))
   const heading = disclosure(button('step', 'step', node.id, dot, el('span', 'step-name', node.name || title(node.id)),
     node.attempts.length > 1 ? el('span', 'count', '×' + node.attempts.length) : null,
-    el('span', 'stage-status ' + place + (dotStatus === place ? '' : ' ' + dotStatus) + (stopped ? ' stopped' : ''), stopped ? icon('alert') : null, label),
+    el('span', 'stage-status ' + place + (removed ? ' removed' : '') + (dotStatus === place ? '' : ' ' + dotStatus) + (stopped ? ' stopped' : ''), stopped ? icon('alert') : null, label),
     icon(open ? 'down' : 'arrow')), open)
   const explain = ['skipped', 'out_of_scope', 'pending', 'failed'].includes(place) || node.status === 'paused'
   const note = explain && reason ? el('p', 'reason', reason) : null
   const round = buildRoundText(node.build_round)
   const ci = ciProgressText(node.ci_progress)
-  const row = el('div', 'step-wrap ' + place + (open ? ' selected' : '') + (stopped ? ' stopped' : ''), heading, note,
+  const row = el('div', 'step-wrap ' + place + (removed ? ' removed' : '') + (open ? ' selected' : '') + (stopped ? ' stopped' : ''), heading, note,
     round ? el('p', 'reason build-round', round) : null,
     ci ? el('p', 'reason ci-progress', ci) : null,
     buildRecovery(node, state.run), results(node, state.run),
@@ -669,8 +672,9 @@ function workflow(state) {
   }
   const gated = !state.edit && canEdit(state)
   const graph = el('div', 'graph')
+  const allRemoved = buckets.out_of_scope.length > 0 && buckets.out_of_scope.every(node => stateOf(node, run).removed)
   const sections = [['completed', 'Done'], ['failed', 'Failed'], ['running', 'Running now'], ['pending', 'Pending'],
-    ['out_of_scope', 'Out of this run’s scope'], ['skipped', 'Skipped']]
+    ['out_of_scope', allRemoved ? 'Removed' : 'Out of this run’s scope'], ['skipped', 'Skipped']]
   for (const [key, label] of sections) {
     if (!buckets[key].length) continue
     graph.append(el('h3', 'group ' + key, label, el('span', 'muted', buckets[key].length)),

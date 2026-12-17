@@ -197,9 +197,16 @@ export function sampleRun(row, plan) {
   const { events, attempts } = sampleHistory(row)
   const nodes = []
   const questions = []
+  const skipMap = new Map((plan.skips || []).map(entry => [entry.node, entry.reason]))
   let stopped = false
   for (const id of plan.steps) {
     const node = plan.nodes.find(n => n.id === id)
+    if (skipMap.has(id)) {
+      const reason = skipMap.get(id)
+      nodes.push({ id, kind: node?.kind, name: node?.name, status: 'skipped', run_state: 'skipped', reason,
+        skip: { rule: 'workflow', reason }, dependencies: plan.dependencies[id], attempts: [], blocked_reasons: [], artifacts: [] })
+      continue
+    }
     const status = stopped ? 'blocked' : ['question', 'approval'].includes(node?.kind) ? 'waiting_for_answers' : 'completed'
     if (status === 'waiting_for_answers') {
       questions.push({ id: 'sample-input', kind: node.kind, role: node.name, text: node.prompt })

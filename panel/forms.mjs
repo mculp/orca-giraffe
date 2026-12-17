@@ -155,6 +155,78 @@ function pin(ref, sha) {
   return el('span', 'pr-pin', ref ? el('code', '', ref) : null, code)
 }
 
+const deliveryLabels = [
+  ['CI-WATCH', 'CI'],
+  ['BOT-FEEDBACK', 'bot feedback'],
+  ['VALIDATE', 'validation'],
+  ['REVIEW-APP', 'review app'],
+  ['DESC-SYNC', 'description sync']
+]
+
+function joinProse(items) {
+  if (items.length <= 1) return items[0] || ''
+  return items.slice(0, -1).join(', ') + ' and ' + items.at(-1)
+}
+
+function stageActive(workflow, id) {
+  if (!workflow) return true
+  if ((workflow.removed || []).includes(id)) return false
+  if ((workflow.skips || []).some(entry => entry.node === id)) return false
+  if (Array.isArray(workflow.steps) && workflow.steps.length && !workflow.steps.includes(id)) return false
+  return true
+}
+
+export function workflowChangesSummary(workflow) {
+  if (!workflow) return ''
+  const parts = []
+  const removed = workflow.removed || []
+  const skips = (workflow.skips || []).map(entry => entry.node).filter(Boolean)
+  if (removed.length) parts.push('Removed: ' + removed.map(title).join(', '))
+  if (skips.length) parts.push('Skipped: ' + skips.map(title).join(', '))
+  return parts.join(' · ')
+}
+
+// Describe what the selected workflow will actually execute, never promising stages
+// that were removed or skipped in Workflow Studio.
+export function launchExplanation(workflow, { isPr = false, review = false } = {}) {
+  if (workflow?.finish === 'VERIFY') {
+    const hasBuild = stageActive(workflow, 'BUILD')
+    const hasVerify = stageActive(workflow, 'VERIFY')
+    const lead = hasBuild && hasVerify ? 'Build and verify locally.'
+      : hasVerify ? 'Verify locally without Build.'
+      : hasBuild ? 'Build locally without Verify.'
+      : 'Run the active steps locally.'
+    return lead + ' This can spend model budget. No push or draft PR.'
+  }
+  if (workflow?.finish === 'PLAN') {
+    return isPr
+      ? 'Review the pull request and write a takeover plan. This can spend model budget. No code changes or publication.'
+      : 'Stop after planning. This can spend model budget. No implementation or publication.'
+  }
+  if (workflow?.finish === 'DONE') {
+    const hasPublish = stageActive(workflow, 'PUBLISH')
+    const postActive = deliveryLabels.filter(([id]) => stageActive(workflow, id)).map(([, label]) => label)
+    if (hasPublish && postActive.length) {
+      return 'Giraffe will run in the background. It can spend model budget, push a branch, open a draft PR, then continue through ' +
+        joinProse(postActive) + '. It is delivered only when Done passes.'
+    }
+    if (hasPublish) {
+      return 'Giraffe will run in the background. It can spend model budget, push a branch, open a draft PR, then finish at Done. It is delivered only when Done passes.'
+    }
+    if (postActive.length) {
+      return 'Giraffe will run in the background. It can spend model budget and continue through ' +
+        joinProse(postActive) + ' to Done (without Publish). It is delivered only when Done passes.'
+    }
+    return 'Giraffe will run in the background. It can spend model budget and finish at Done (without Publish). It is delivered only when Done passes.'
+  }
+  if (review) {
+    return 'Giraffe will run in the background. It can spend model budget, push a branch and open a draft PR. Stopping at the draft is intentional and does not mean delivered.'
+  }
+  return isPr
+    ? 'Review the pull request and pinned commits before starting.'
+    : 'Review the issue and commit before starting.'
+}
+
 function target(project, sha, workflow, pr, typedPr) {
   const account = project.runner === 'claude' ? 'Claude · ' + title(project.model) : 'Scripted'
   const line = (label, content) => el('div', 'between', el('span', 'muted', label), content)
@@ -165,16 +237,21 @@ function target(project, sha, workflow, pr, typedPr) {
   const ref = pr ? el('div', 'ref', icon('pull'), el('code', '', 'PR #' + pr.number)) :
     typedPr ? el('div', 'ref', icon('pull'), el('code', '', (typedPr.repository ? typedPr.repository + '#' : 'PR #') + typedPr.number)) :
       el('div', 'ref', icon('branch'), el('code', '', project.base), sha ? commit : null)
+  const runsChecks = workflow?.finish !== 'PLAN' && (stageActive(workflow, 'BUILD') || stageActive(workflow, 'VERIFY'))
+  const destinationLine = (!workflow || workflow.finish === 'PUBLISH')
+    ? line('Draft into', el('code', '', project.pr_base))
+    : workflow.finish === 'DONE'
+      ? (stageActive(workflow, 'PUBLISH') ? line('Deliver into', el('code', '', project.pr_base)) : line('Stop after', 'Done (no PR)'))
+      : line('Stop after', title(workflow.finish))
   return el('section', 'target',
     el('div', 'repository', icon('repo'), el('strong', '', repo)),
     ref,
     el('div', 'details',
       pr ? line('PR head', pin(pr.head_ref, pr.head_sha || sha)) : null,
       pr ? line('Compare base', pin(pr.base_ref, pr.base_sha)) : null,
-      (!workflow || workflow.finish === 'PUBLISH') ? line('Draft into', el('code', '', project.pr_base)) :
-      workflow.finish === 'DONE' ? line('Deliver into', el('code', '', project.pr_base)) : line('Stop after', title(workflow.finish)),
+      destinationLine,
       line('Runner', account), line('Run budget', el('code', '', money(project.run_budget_usd))),
-      workflow?.finish === 'PLAN' ? null : line('Checks', String(project.checks)), line('Storage', title(project.store)),
+      runsChecks ? line('Checks', String(project.checks)) : null, line('Storage', title(project.store)),
       backendLabel ? line('Backend', backendLabel) : null,
       project.destination ? line('Destination', wrapped(project.destination)) : null))
 }
@@ -203,20 +280,28 @@ function chooser(form) {
 }
 
 function overview(workflow) {
+  const skippedIds = new Set((workflow.skips || []).map(entry => entry.node))
+  const removed = workflow.removed || []
+  const activeCount = workflow.steps.filter(id => !skippedIds.has(id)).length
+  const counts = skippedIds.size
+    ? activeCount + ' active · ' + skippedIds.size + ' skipped' + (removed.length ? ' · ' + removed.length + ' removed' : '')
+    : workflow.steps.length + ' steps' + (removed.length ? ' · ' + removed.length + ' removed' : '')
   const summary = el('summary', '', icon('flow'), el('strong', '', workflow.name),
-    el('span', 'muted', 'v' + workflow.version + ' · ' + workflow.steps.length + ' steps'), icon('down'))
+    el('span', 'muted', 'v' + workflow.version + ' · ' + counts), icon('down'))
   const rows = workflow.steps.map(id => {
     const node = workflow.nodes.find(n => n.id === id)
     const settings = node || workflow.settings[id]
     const note = [settings?.prompt, settings?.check, settings?.model, settings?.budget && money(settings.budget)].filter(Boolean).join(' · ')
     const skip = (workflow.skips || []).find(entry => entry.node === id)
     const loop = (workflow.loops || []).find(entry => entry.trigger === id)
-    return el('li', node ? 'added' : '', node?.name || title(id), note ? el('div', 'muted', note) : null,
+    const cls = [node ? 'added' : '', skip ? 'skipped' : ''].filter(Boolean).join(' ')
+    return el('li', cls, node?.name || title(id), note ? el('div', 'muted', note) : null,
       skip ? el('div', 'muted', 'Skipped · ' + skip.reason) : null,
       loop ? el('div', 'muted', 'Returns to Build on failure · up to ' + loop.retries + ' ' + (loop.retries === 1 ? 'retry' : 'retries') + ' · ' + loopExitLabel(loop.exit)) : null)
   })
   const parents = workflow.lineage?.map(t => t.name + ' v' + t.version).join(' → ')
   return el('details', 'wf-overview', summary, parents ? el('p', 'wf-help', 'Based on ' + parents) : null, el('ol', '', ...rows),
+    removed.length ? el('p', 'wf-help wf-removed-note', 'Removed stages: ' + removed.map(title).join(', ')) : null,
     el('p', 'wf-help', 'This version is pinned when the run starts. Later edits apply to new runs only.'),
     workflow.digest ? el('code', 'muted', 'Workflow ' + workflow.digest.slice(0, 12)) : null)
 }
@@ -247,19 +332,13 @@ function launchDetails(form, state) {
   if (review?.workflow) section.append(overview(review.workflow))
   const selected = review?.workflow || form.workflow
   section.append(target(project, review?.base_sha, selected, pr, !review ? form.pr : null))
+  const changes = workflowChangesSummary(selected)
+  if (changes) section.append(el('p', 'explain wf-changes', changes + '.'))
   if (state.preview) section.append(el('p', 'explain', 'Sample data only. Nothing will be launched.'))
   else if (project.dry_run) section.append(el('p', 'explain', isPr ?
     'Dry run only. You can review the pull request, but this configuration prevents a launch.' :
     'Dry run only. You can review the issue, but this configuration prevents a launch.'))
-  else if (selected?.finish === 'VERIFY') section.append(el('p', 'explain', 'Build and verify locally. This can spend model budget. No push or draft PR.'))
-  else if (selected?.finish === 'PLAN') section.append(el('p', 'explain', isPr ?
-    'Review the pull request and write a takeover plan. This can spend model budget. No code changes or publication.' :
-    'Stop after planning. This can spend model budget. No implementation or publication.'))
-  else if (selected?.finish === 'DONE') section.append(el('p', 'explain', 'Giraffe will run in the background. It can spend model budget, push a branch, open a draft PR, then continue through CI, bot feedback, validation, review app and description sync. It is delivered only when Done passes.'))
-  else if (review) section.append(el('p', 'explain', 'Giraffe will run in the background. It can spend model budget, push a branch and open a draft PR. Stopping at the draft is intentional and does not mean delivered.'))
-  else section.append(el('p', 'explain', isPr ?
-    'Review the pull request and pinned commits before starting.' :
-    'Review the issue and commit before starting.'))
+  else section.append(el('p', 'explain', launchExplanation(selected, { isPr, review: Boolean(review) })))
   return section
 }
 
@@ -381,8 +460,9 @@ function change(form, run) {
     request_changes: 'Nothing is pushed or opened and publication stays blocked. A repaired candidate needs fresh verification and approval.',
     answer: 'Giraffe will use this answer on resume. Leave out passwords and API keys.',
     cancel: 'Giraffe will stop at the next safe point. The history and worktree will remain. A cancelled run cannot resume.',
-    resume: run.workflow?.finish === 'DONE' ? 'Continue from the last checkpoint through CI, review gates and Done.' :
-      run.workflow && run.workflow.finish !== 'PUBLISH' ? 'Continue to ' + title(run.workflow.finish) + ' with the remaining budget. No push or draft PR.' :
+    resume: run.workflow?.finish === 'DONE'
+      ? (stageActive(run.workflow, 'CI-WATCH') ? 'Continue from the last checkpoint through CI, review gates and Done.' : 'Continue from the last checkpoint to Done.')
+      : run.workflow && run.workflow.finish !== 'PUBLISH' ? 'Continue to ' + title(run.workflow.finish) + ' with the remaining budget. No push or draft PR.' :
       'Continue from the last checkpoint. Giraffe can use the remaining budget, push a branch and open a draft PR.',
     promote: 'Promote this run’s workflow from Draft PR to Done and continue through CI Watch, Bot Feedback, Validate, Review App, Desc Sync and Done on the existing pull request. No duplicate run or draft PR will be created.',
     sync: 'Copy the local journal and evidence to the configured mirror. This leaves the workflow at its current step.',

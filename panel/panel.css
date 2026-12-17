@@ -325,6 +325,7 @@ select.entry { min-width: 0; text-overflow: ellipsis; cursor: pointer }
 .wf-overview li { padding: 2px }
 .wf-overview li::marker { color: var(--dim); font-size: 11px }
 .wf-overview .added { color: var(--gold); font-weight: 550 }
+.wf-overview li.skipped { color: var(--dim) }
 .wf-overview li div { font-size: 11px; font-weight: 400; white-space: pre-wrap }
 .wf-version, .pr-meta { margin-top: 5px }
 .notice.success { border-color: color-mix(in srgb, var(--green) 22%, var(--bg)); background: color-mix(in srgb, var(--green) 5%, var(--bg)) }

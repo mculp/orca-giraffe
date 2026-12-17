@@ -3,9 +3,11 @@ import assert from 'node:assert/strict'
 import { delimiter, join } from 'node:path'
 import { bundledPaths, controllerEnvironment, controllerOptions, discoverRuby } from '../bridge.mjs'
 import { pullRequest } from './pull-request.mjs'
-import { stateOf } from './model.mjs'
-import { samplePrReview, samplePrRun, samples } from './sample.mjs'
-import { adoptPrId, entry, sampleLibrary } from './studio-model.mjs'
+import { cleanBlockedReasons, sanitizeWaitReason, stateOf } from './model.mjs'
+import { samplePrReview, samplePrRun, sampleRun, samples } from './sample.mjs'
+import { adoptPrId, choices, entry, layout, sampleLibrary } from './studio-model.mjs'
+import { formView, launchExplanation, newRun, workflowChangesSummary } from './forms.mjs'
+import { inspect } from './view.mjs'
 
 test('self-bundled RUBYLIB isolates controller from Bundler and gem env vars', () => {
   const bundled = bundledPaths()
@@ -125,4 +127,167 @@ test('runtime REPRODUCE not_applicable state resolves as skipped with reason', (
   const resolved = stateOf(node, samples[1])
   assert.equal(resolved.state, 'skipped')
   assert.equal(resolved.reason, reason)
+})
+
+function withFakeDom(fn) {
+  const prevDoc = globalThis.document
+  const makeNode = tag => ({
+    tag: tag.toLowerCase(),
+    className: '',
+    dataset: {},
+    style: {},
+    attributes: {},
+    children: [],
+    get childNodes() { return this.children },
+    append(...items) {
+      for (const item of items) {
+        if (item == null || item === false) continue
+        this.children.push(typeof item === 'object' ? item : { text: String(item) })
+      }
+    },
+    setAttribute(k, v) { this.attributes[k] = String(v) },
+    querySelector(sel) {
+      return walk(this).find(n => (sel === 'meter' && n.tag === 'meter') || (sel === '#entry' && n.id === 'entry')) || null
+    }
+  })
+  const textOf = n => n.text ?? n.children.map(textOf).join('')
+  const walk = (n, acc = []) => {
+    if (!n || n.text !== undefined) return acc
+    acc.push(n)
+    for (const c of n.children || []) walk(c, acc)
+    return acc
+  }
+  globalThis.document = {
+    createElement: makeNode,
+    createElementNS: (_ns, tag) => makeNode(tag)
+  }
+  try { return fn({ textOf, walk }) } finally { globalThis.document = prevDoc }
+}
+
+test('removed stages render as Removed (never Blocked) and downstream stages never display Blocked by a removed or skipped stage', () => {
+  const run = {
+    ...samples[0],
+    steps: ['TRIAGE', 'WORKTREE', 'INVESTIGATE', 'PLAN', 'BUILD', 'VERIFY', 'PUBLISH'],
+    workflow: {
+      id: 'fast', name: 'Fast flow', version: 2, finish: 'PUBLISH',
+      removed: ['REPRODUCE'],
+      skips: [{ node: 'INVESTIGATE', reason: 'Already investigated' }]
+    },
+    nodes: [
+      { id: 'TRIAGE', status: 'completed', run_state: 'completed', dependencies: [], attempts: [], blocked_reasons: [], artifacts: [] },
+      { id: 'WORKTREE', status: 'active', run_state: 'running', dependencies: ['TRIAGE'], attempts: [], blocked_reasons: [], artifacts: [] },
+      { id: 'INVESTIGATE', status: 'skipped', run_state: 'skipped', reason: 'Already investigated', skip: { rule: 'workflow', reason: 'Already investigated' }, dependencies: ['TRIAGE'], attempts: [], blocked_reasons: [], artifacts: [] },
+      // Even a stale snapshot with status: 'blocked' and run_state: 'pending' must render as Removed, never Blocked.
+      { id: 'REPRODUCE', status: 'blocked', run_state: 'pending', reason: 'Waiting for INVESTIGATE, WORKTREE', dependencies: ['INVESTIGATE', 'WORKTREE'], attempts: [], blocked_reasons: ['Blocked by INVESTIGATE'], artifacts: [] },
+      // Downstream PLAN referencing removed REPRODUCE and skipped INVESTIGATE must strip both.
+      { id: 'PLAN', status: 'blocked', run_state: 'pending', reason: 'Blocked by INVESTIGATE, REPRODUCE', dependencies: ['WORKTREE', 'INVESTIGATE', 'REPRODUCE'], attempts: [], blocked_reasons: ['Blocked by REPRODUCE', 'Waiting for WORKTREE, REPRODUCE'], artifacts: [] }
+    ]
+  }
+
+  const reproState = stateOf(run.nodes.find(n => n.id === 'REPRODUCE'), run)
+  assert.equal(reproState.state, 'out_of_scope')
+  assert.equal(reproState.removed, true)
+  assert.equal(reproState.reason, 'Removed from this workflow')
+
+  const planState = stateOf(run.nodes.find(n => n.id === 'PLAN'), run)
+  assert.equal(planState.state, 'pending')
+  assert.doesNotMatch(planState.reason, /REPRODUCE|INVESTIGATE/i)
+  assert.equal(planState.reason, 'Waiting for WORKTREE')
+  assert.deepEqual(cleanBlockedReasons(run.nodes.find(n => n.id === 'PLAN'), run), ['Waiting for WORKTREE'])
+  assert.equal(sanitizeWaitReason('Blocked by REPRODUCE', { dependencies: [] }, run), '')
+
+  withFakeDom(({ textOf, walk }) => {
+    const root = inspect({ run, preview: false, tab: 'Workflow', node: 'PLAN' })
+    const allNodes = walk(root)
+    const reproRow = allNodes.find(n => n.dataset?.id === 'REPRODUCE')
+    assert.ok(reproRow, 'removed stage row exists')
+    const reproStatus = walk(reproRow).find(n => n.className.includes('stage-status'))
+    assert.equal(textOf(reproStatus), 'Removed')
+    assert.doesNotMatch(textOf(reproRow), /\bBlocked\b/)
+
+    const planRow = allNodes.find(n => n.dataset?.id === 'PLAN')
+    assert.ok(planRow, 'downstream PLAN row exists')
+    assert.doesNotMatch(textOf(planRow), /Blocked by REPRODUCE/i)
+    assert.doesNotMatch(textOf(planRow), /Waiting for.*REPRODUCE/i)
+  })
+
+  // Preview sampleRun honors skips as skipped and omits removed stages.
+  const library = sampleLibrary()
+  const customPlan = layout(library, {
+    ...entry(library, 'default').template,
+    id: 'preview-custom', name: 'Preview custom', scope: 'personal', version: 1, finish: 'PUBLISH',
+    removed: ['REPRODUCE'],
+    skips: [{ node: 'INVESTIGATE', reason: 'Known bug' }]
+  })
+  const previewRun = sampleRun(samples[0], customPlan)
+  assert.equal(previewRun.nodes.find(n => n.id === 'REPRODUCE'), undefined)
+  const inv = previewRun.nodes.find(n => n.id === 'INVESTIGATE')
+  assert.equal(inv.status, 'skipped')
+  assert.equal(inv.run_state, 'skipped')
+})
+
+test('New Run and Review Run forms describe only active stages and accurately reflect removed and skipped stages', () => {
+  const library = sampleLibrary()
+  const trimmed = layout(library, {
+    ...entry(library, 'default').template,
+    id: 'lean-delivery', name: 'Lean delivery', scope: 'personal', version: 2, finish: 'DONE',
+    removed: ['REPRODUCE', 'VALIDATE', 'REVIEW-APP'],
+    skips: [{ node: 'BOT-FEEDBACK', reason: 'No review bot on repo' }]
+  })
+
+  const doneCopy = launchExplanation(trimmed, { review: true })
+  assert.match(doneCopy, /CI and description sync/)
+  assert.doesNotMatch(doneCopy, /bot feedback|validation|review app/i)
+  assert.equal(workflowChangesSummary(trimmed), 'Removed: Reproduce, Validate, Review app · Skipped: Bot feedback')
+
+  const noPublish = layout(library, {
+    ...entry(library, 'default').template,
+    id: 'no-publish', name: 'No publish', scope: 'personal', version: 1, finish: 'DONE',
+    removed: ['PUBLISH', 'CI-WATCH', 'BOT-FEEDBACK', 'VALIDATE', 'REVIEW-APP', 'DESC-SYNC']
+  })
+  assert.match(launchExplanation(noPublish, { review: true }), /finish at Done \(without Publish\)/)
+
+  const verifyNoBuild = layout(library, {
+    ...entry(library, 'default').template,
+    id: 'verify-only', name: 'Verify only', scope: 'personal', version: 1, finish: 'VERIFY',
+    removed: ['BUILD']
+  })
+  assert.match(launchExplanation(verifyNoBuild), /Verify locally without Build\./)
+
+  // choices() carries steps, removed, and skips so New Run already reflects them before Review.
+  const enrichedLibrary = { ...library, entries: [...library.entries, { template: trimmed, plan: trimmed }] }
+  const pickedChoice = choices(enrichedLibrary).find(w => w.id === 'lean-delivery')
+  assert.deepEqual(pickedChoice.removed, ['REPRODUCE', 'VALIDATE', 'REVIEW-APP'])
+  assert.equal(pickedChoice.skips[0].node, 'BOT-FEEDBACK')
+
+  const project = {
+    github_repo: 'example/app', base: 'origin/main', pr_base: 'main',
+    runner: 'claude', model: 'sonnet', run_budget_usd: 25, store: 'local', checks: 2,
+    workflows: choices(enrichedLibrary)
+  }
+
+  withFakeDom(({ textOf, walk }) => {
+    // New Run form (before clicking Review run) reflects removed/skipped stages accurately.
+    const newForm = newRun({ preview: false, project }, 'GIR-10', 'lean-delivery')
+    const newRoot = formView({ form: newForm, preview: false })
+    const newText = textOf(newRoot)
+    assert.match(newText, /Removed: Reproduce, Validate, Review app · Skipped: Bot feedback\./)
+    assert.match(newText, /CI and description sync/)
+    assert.doesNotMatch(newText, /bot feedback, validation, review app/i)
+
+    // Review Run form lists removed stages outside the active <ol> and marks skipped steps.
+    const reviewForm = {
+      action: 'start', text: 'GIR-10', project, workflow: trimmed,
+      plan: { ticket: { id: 'GIR-10', title: 'Ship lean flow' }, base_sha: 'a'.repeat(40), project, workflow: trimmed, fingerprint: 'b'.repeat(64), request_id: '11111111-1111-4111-8111-111111111111' }
+    }
+    const reviewRoot = formView({ form: reviewForm, preview: false })
+    const ol = walk(reviewRoot).find(n => n.tag === 'ol')
+    assert.ok(ol, 'workflow overview step list rendered')
+    const activeListText = textOf(ol)
+    assert.doesNotMatch(activeListText, /\bReproduce\b|\bValidate\b|\bReview app\b/)
+    assert.match(activeListText, /Skipped · No review bot on repo/)
+    const fullReviewText = textOf(reviewRoot)
+    assert.match(fullReviewText, /Removed stages: Reproduce, Validate, Review app/)
+    assert.match(fullReviewText, /1 skipped · 3 removed/)
+  })
 })

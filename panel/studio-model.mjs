@@ -75,7 +75,10 @@ export const isBuiltin = template => template.id === adoptPrId || (builtinIds.in
 export const stages = (catalog, finish) => catalog.stages.slice(0, catalog.stages.indexOf(finish) + 1)
 export const choices = library => library.entries.map(({ plan }) => ({
   id: plan.id, name: plan.name, version: plan.version, finish: plan.finish, scope: plan.scope, digest: plan.digest,
-  ...(plan.project_mode ? { project_mode: plan.project_mode } : {})
+  ...(plan.project_mode ? { project_mode: plan.project_mode } : {}),
+  ...(plan.steps ? { steps: plan.steps } : {}),
+  ...(plan.removed?.length ? { removed: plan.removed } : {}),
+  ...(plan.skips?.length ? { skips: plan.skips } : {})
 }))
 
 export function duplicate(template, extend = false) {

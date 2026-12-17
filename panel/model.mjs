@@ -271,11 +271,85 @@ export function mergeRun(previous, next) {
 
 export const states = {
   completed: 'Passed', failed: 'Failed', running: 'Running', pending: 'Pending',
-  out_of_scope: 'Out of scope', skipped: 'Skipped'
+  out_of_scope: 'Out of scope', skipped: 'Skipped', removed: 'Removed'
 }
 const running = ['active', 'waiting_for_answers', 'paused', 'cancelled', 'changes_requested']
 
 export const isRetired = node => node.retired === true || node.status === 'retired'
+
+export function removedIds(run) {
+  const ids = new Set(run?.workflow?.removed || [])
+  for (const node of run?.nodes || []) {
+    if (node?.run_state === 'removed') ids.add(node.id)
+  }
+  return ids
+}
+
+export function skippedIds(run) {
+  const ids = new Set()
+  for (const entry of run?.workflow?.skips || []) if (entry?.node) ids.add(entry.node)
+  for (const entry of run?.skips || []) if (entry?.node) ids.add(entry.node)
+  for (const node of run?.nodes || []) {
+    if (node?.status === 'skipped' || node?.run_state === 'skipped') ids.add(node.id)
+  }
+  return ids
+}
+
+export function isRemovedNode(node, run) {
+  if (!node) return false
+  if (removedIds(run).has(node.id) || node.run_state === 'removed') return true
+  return node.run_state === 'out_of_scope' && /removed from (?:this )?workflow/i.test(node.reason || '')
+}
+
+function matchesAnyId(token, ids) {
+  const raw = token.trim().replace(/[.;:]+$/, '')
+  if (!raw) return false
+  const upper = raw.toUpperCase().replace(/\s+/g, '-')
+  for (const id of ids) {
+    if (id === raw || id.toUpperCase() === upper || title(id).toLowerCase() === raw.toLowerCase()) return true
+  }
+  return false
+}
+
+// Strip references to removed or skipped stages from waiting/blocked strings so
+// downstream stages never falsely say "Blocked by <removed stage>".
+export function sanitizeWaitReason(text, node, run) {
+  if (typeof text !== 'string' || !text.trim()) return ''
+  const inactive = new Set([...removedIds(run), ...skippedIds(run)])
+  if (!inactive.size) return text
+  const match = text.trim().match(/^(waiting for|blocked by)\s+(.+)$/i)
+  if (!match) {
+    // Also catch prose like "missing output from REPRODUCE" mentioning an inactive stage ID.
+    for (const id of inactive) {
+      const pattern = new RegExp('\\b' + id.replace(/[-/\\^$*+?.()|[\]{}]/g, '\\$&') + '\\b', 'i')
+      if (pattern.test(text)) return fallbackWaitReason(node, run, inactive)
+    }
+    return text
+  }
+  const parts = match[2].split(/(?:\s*,\s*|\s*\+\s*|\s+and\s+)/i).map(s => s.trim()).filter(Boolean)
+  const kept = parts.filter(part => !matchesAnyId(part, inactive))
+  if (kept.length === parts.length) return text
+  if (kept.length) return 'Waiting for ' + kept.join(', ')
+  return fallbackWaitReason(node, run, inactive)
+}
+
+function fallbackWaitReason(node, run, inactive) {
+  const completed = new Set((run?.nodes || []).filter(n => n?.status === 'completed' || n?.run_state === 'completed').map(n => n.id))
+  const activeDeps = (node?.dependencies || []).filter(dep => !inactive.has(dep) && !completed.has(dep))
+  if (!activeDeps.length) return ''
+  const labelFor = id => run?.nodes?.find(n => n.id === id)?.name || id
+  return 'Waiting for ' + activeDeps.map(labelFor).join(', ')
+}
+
+export function cleanBlockedReasons(node, run) {
+  if (!node || isRemovedNode(node, run)) return []
+  const out = []
+  for (const reason of node.blocked_reasons || []) {
+    const cleaned = sanitizeWaitReason(reason, node, run)
+    if (cleaned && !out.includes(cleaned)) out.push(cleaned)
+  }
+  return out
+}
 
 function latestAttemptReason(node) {
   return [...(node?.attempts || [])].reverse().find(a => typeof a?.reason === 'string' && a.reason.trim())?.reason || ''
@@ -284,10 +358,15 @@ function latestAttemptReason(node) {
 // Where a node stands in this run. The worker supplies run_state and a reason.
 // An older snapshot without them falls back to the node's own status.
 export function stateOf(node, run) {
+  if (isRemovedNode(node, run)) {
+    const reason = typeof node.reason === 'string' && /removed/i.test(node.reason) ? node.reason : 'Removed from this workflow'
+    return { state: 'out_of_scope', removed: true, reason }
+  }
   if (node.run_state) {
-    const reason = node.run_state === 'failed'
+    const rawReason = node.run_state === 'failed'
       ? (latestAttemptReason(node) || node.reason || '')
       : (node.reason || node.skip?.reason || '')
+    const reason = node.run_state === 'pending' ? sanitizeWaitReason(rawReason, node, run) : rawReason
     return { state: node.run_state, reason }
   }
   if (node.status === 'skipped') return { state: 'skipped', reason: node.skip?.reason || '' }
@@ -295,7 +374,8 @@ export function stateOf(node, run) {
   if (node.status === 'failed') return { state: 'failed', reason: latestAttemptReason(node) || node.reason || '' }
   if (running.includes(node.status)) return { state: 'running', reason: '' }
   if (!run.steps.includes(node.id)) return { state: 'out_of_scope', reason: 'This run ends before ' + title(node.id) }
-  return { state: 'pending', reason: node.blocked_reasons?.[0] || '' }
+  const reason = cleanBlockedReasons(node, run)[0] || ''
+  return { state: 'pending', reason }
 }
 
 // Every node but a retired one lands in exactly one list. Retired legacy
