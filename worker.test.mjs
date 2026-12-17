@@ -1178,3 +1178,141 @@ process.exit(1)
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('zero-config empty settings {} discovers thin-client .giraffe/config.yml with extends, workflows/, and tools/', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'giraffe-thin-client-e2e-'))
+  const repo = join(dir, 'thin-app')
+  const pack = join(repo, 'packs/shared')
+  for (const sub of ['.giraffe/workflows', '.giraffe/tools', 'packs/shared/workflows', 'packs/shared/tools', 'packs/shared/instructions', 'bin']) {
+    mkdirSync(join(repo, sub), { recursive: true })
+  }
+  const git = (...args) => execFileSync('git', ['-C', repo, ...args], { stdio: 'ignore' })
+  git('init', '-q', '-b', 'main')
+  writeFileSync(join(repo, '.gitignore'), '.giraffe/runs/\n')
+  const writeExec = (path, body) => { writeFileSync(path, body); chmodSync(path, 0o755); return path }
+  const fakeClaude = writeExec(join(dir, 'claude'), '#!/bin/sh\nexit 0\n')
+  const fakeGh = writeExec(join(dir, 'gh'), '#!/bin/sh\nexit 0\n')
+  writeExec(join(repo, 'bin/check'), '#!/bin/sh\nexit 0\n')
+  writeExec(join(repo, '.giraffe/tools/repo-inventory.sh'), '#!/bin/sh\nprintf \'{"pass":true}\'\n')
+  writeExec(join(pack, 'tools/pack-check.sh'), '#!/bin/sh\nprintf \'{"pass":true}\'\n')
+  writeFileSync(join(pack, 'instructions/shared.md'), '# Shared pack rules\n')
+
+  writeFileSync(join(pack, 'config.yml'), [
+    'base: main',
+    'pr_base: main',
+    'store: local',
+    'claude_bin: ' + fakeClaude,
+    'gh_bin: ' + fakeGh,
+    'instructions:',
+    '  - instructions/shared.md',
+    'workflow_tools:',
+    '  Pack check:',
+    '    version: "1.0"',
+    '    argv: ["tools/pack-check.sh"]',
+    '    inputs: []',
+    '    outputs: ["pass"]',
+    '    capabilities:',
+    '      network: false',
+    '      writes: false',
+    '    limits:',
+    '      timeout_seconds: 30',
+    '      max_output_bytes: 16384',
+    ''
+  ].join('\n'))
+  writeFileSync(join(pack, 'workflows/pack-gated.yml'), [
+    'id: pack-gated',
+    'name: Pack Gated',
+    'finish: DONE',
+    'nodes:',
+    '  - kind: tool',
+    '    id: w-pack-check',
+    '    name: Pack check',
+    '    tool: Pack check',
+    '    inputs: {}',
+    '    before: PUBLISH',
+    '    after: []',
+    ''
+  ].join('\n'))
+
+  writeFileSync(join(repo, '.giraffe/config.yml'), [
+    'extends: ../packs/shared/config.yml',
+    'github_repo: example/thin-app',
+    'checks:',
+    '  - ["bin/check"]',
+    'spec_command: ["bin/check", "{spec}"]',
+    'workflow_tools:',
+    '  Repo inventory:',
+    '    version: "1.0"',
+    '    argv: [".giraffe/tools/repo-inventory.sh"]',
+    '    inputs: []',
+    '    outputs: ["pass"]',
+    '    capabilities:',
+    '      network: false',
+    '      writes: false',
+    '    limits:',
+    '      timeout_seconds: 30',
+    '      max_output_bytes: 16384',
+    ''
+  ].join('\n'))
+  writeFileSync(join(repo, '.giraffe/workflows/fast-verify.yml'), [
+    'id: fast-verify',
+    'name: Fast Verify',
+    'finish: VERIFY',
+    'nodes:',
+    '  - kind: tool',
+    '    id: w-repo-inventory',
+    '    name: Repo inventory',
+    '    tool: Repo inventory',
+    '    inputs: {}',
+    '    before: VERIFY',
+    '    after: []',
+    ''
+  ].join('\n'))
+
+  git('add', '.')
+  git('-c', 'user.name=Test', '-c', 'user.email=test@example.test', '-c', 'core.hooksPath=/dev/null', '-c', 'commit.gpgsign=false', 'commit', '-q', '-m', 'thin client')
+  git('remote', 'add', 'origin', 'https://github.com/example/thin-app.git')
+
+  const host = mockHost({
+    settings: {},
+    results: {
+      'workspace.list': {
+        workspaces: [{ id: 'ws-thin', kind: 'worktree', name: 'thin-app', path: repo, branch: 'main', hostId: 'local' }],
+        truncated: false
+      },
+      'workspace.readContext': { workspaceId: 'ws-thin', displayName: 'thin-app', branch: 'main', terminals: [] }
+    }
+  })
+
+  const instance = await mountWorker(worker, { host })
+  try {
+    const observed = await instance.request('runs.observe', {})
+    assert.equal(observed.schema_version, 1)
+    assert.equal(observed.active_workspace?.id, 'ws-thin')
+    assert.equal(observed.project?.github_repo, 'example/thin-app')
+    const workflowIds = (observed.project?.workflows || []).map(w => w.id)
+    assert.ok(workflowIds.includes('fast-verify'), 'repo workflow discovered in observe')
+    assert.ok(workflowIds.includes('pack-gated'), 'pack workflow discovered in observe')
+
+    const doctor = await instance.request('runs.doctor', {})
+    assert.equal(doctor.ok, true, 'doctor passes for thin-client extends + workflows setup: ' + JSON.stringify(doctor.checks))
+    const wfCheck = doctor.checks.find(c => c.id === 'workflows')
+    assert.equal(wfCheck?.status, 'pass')
+    assert.match(wfCheck?.summary || '', /2 workflow file/)
+    assert.ok(!JSON.stringify(doctor).includes(dir), 'doctor output must not leak host paths')
+
+    const library = await instance.request('runs.workflows', {})
+    const entryIds = library.entries.map(e => e.template.id)
+    assert.ok(entryIds.includes('fast-verify'))
+    assert.ok(entryIds.includes('pack-gated'))
+    const repoTool = library.catalog?.tools?.find(t => t.label === 'Repo inventory')
+    const packTool = library.catalog?.tools?.find(t => t.label === 'Pack check')
+    assert.ok(repoTool, 'repo tool present in catalog')
+    assert.ok(packTool, 'pack tool present in catalog')
+    assert.equal(repoTool.argv, undefined, 'tool argv stays private')
+    assert.equal(packTool.argv, undefined, 'pack tool argv stays private')
+  } finally {
+    await instance.deactivate()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
