@@ -98,14 +98,14 @@ function elapsed(attempt, run, now, style) {
 }
 
 function modelsView(attempt, run) {
-  const rows = attemptModels(attempt, run)
-  if (!rows.length) return null
-  const key = (rows.length === 1 ? 'Model' : 'Models · per call') + (rows[0].active ? ' · running' : '')
-  return label(key, el('span', 'models', ...rows.map(row => {
-    const chip = el('span', 'model' + (row.active ? ' active' : ''), row.model)
+  const { now, history } = attemptModels(attempt, run)
+  const calls = history.map(row => {
+    const chip = el('span', 'model', row.model)
     if (row.state) chip.title = title(row.state)
     return chip
-  })))
+  })
+  return [now.length ? label('Running now', el('span', 'models', ...now.map(name => el('span', 'model active', name)))) : null,
+    calls.length ? label(calls.length === 1 ? 'Model call' : 'Model calls', el('span', 'models', ...calls)) : null]
 }
 
 // The catalog reads metadata only. A selected run has checked evidence.
@@ -586,8 +586,7 @@ function detail(node, state) {
     if (attempt.reason) box.append(el('p', 'attempt-reason failed', attempt.reason))
     box.append(...sandiChecks(attempt))
     box.append(label('Time', elapsed(attempt, state.run, state.now ?? Date.now(), 'elapsed')))
-    const models = modelsView(attempt, state.run)
-    if (models) box.append(models)
+    box.append(...modelsView(attempt, state.run).filter(Boolean))
     if (attempt.actor) box.append(label('By', attempt.actor))
     if (attempt.note) box.append(label('Note', attempt.note))
     if (prior && attempt.candidate_sha) box.append(label('Candidate', short(attempt.candidate_sha)))

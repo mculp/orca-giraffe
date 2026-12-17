@@ -96,30 +96,53 @@ test('Cancelling a run with an open step stops its timer and invents no end time
   assert.equal(attemptTime({ ...attempt, active: true }, { status: 'cancelled' }, T0 + 500_000).live, false)
 })
 
-test('Each attempt lists its own recorded models, in call order, with only the executing one marked active', () => {
+test('Each attempt keeps its own model history, and only the executing attempt has models running now', () => {
   const run = buildRun('running', [
-    { attempt_id: 'b-1', iteration: 1, state: 'closed', active: false, started_at: at(0), finished_at: at(20), models: [{ model: 'model-a', state: 'failed' }] },
+    { attempt_id: 'b-1', iteration: 1, state: 'closed', active: false, started_at: at(0), finished_at: at(20),
+      active_models: [], model_history: [{ model: 'model-a', state: 'failed' }] },
     { attempt_id: 'b-2', iteration: 2, state: 'open', active: true, started_at: at(30), finished_at: null,
-      models: [{ model: 'model-b', state: 'finished' }, { model: 'model-c', state: 'started' }] }
+      active_models: [{ model: 'model-c' }], model_history: [{ model: 'model-b', state: 'finished' }, { model: 'model-c', state: 'started' }] }
   ])
-  assert.deepEqual(attemptModels(run.nodes[0].attempts[0], run), [{ model: 'model-a', state: 'failed', active: false }])
-  assert.deepEqual(attemptModels(run.nodes[0].attempts[1], run).map(row => [row.model, row.active]), [['model-b', true], ['model-c', true]])
+  const [first, second] = run.nodes[0].attempts
+  assert.deepEqual(attemptModels(first, run), { now: [], history: [{ model: 'model-a', state: 'failed' }] })
+  assert.deepEqual(attemptModels(second, run).now, ['model-c'])
   const { text, nodes } = render(run, 'BUILD', T0 + 40_000)
-  assert.match(text, /Models · per call · runningmodel-bmodel-c[^]*Modelmodel-a/)
-  assert.deepEqual(nodes.filter(n => n.className === 'model active').length, 2)
-  assert.deepEqual(nodes.filter(n => n.className === 'model').map(n => n.children[0].text), ['model-a'])
+  assert.match(text, /Running nowmodel-cModel callsmodel-bmodel-c[^]*Model callmodel-a/)
+  assert.deepEqual(nodes.filter(n => n.className === 'model active').map(n => n.children[0].text), ['model-c'])
 })
 
-test('A failed, unpriced attempt followed by a retry never shows its model as active', () => {
-  const failed = { attempt_id: 'b-1', state: 'closed', active: false, started_at: at(0), finished_at: at(5), models: [{ model: 'model-a', state: 'started' }] }
-  assert.equal(attemptModels(failed, running)[0].active, false)
+test('A Build attempt ticks through writer, checks and reviewer while only the executing call is running now', () => {
+  const writer = { model: 'writer-model', state: 'finished' }, reviewer = { model: 'reviewer-model', state: 'started' }
+  const attempt = phase => ({ attempt_id: 'b-1', iteration: 1, state: 'open', active: true, started_at: at(0), finished_at: null, ...phase })
+  const phases = [
+    ['writer', attempt({ active_models: [{ model: 'writer-model' }], model_history: [{ ...writer, state: 'started' }] }), 60_000, ['writer-model'], '1m'],
+    ['checks', attempt({ active_models: [], model_history: [writer] }), 125_000, [], '2m 5s'],
+    ['review', attempt({ active_models: [{ model: 'reviewer-model' }], model_history: [writer, reviewer] }), 200_000, ['reviewer-model'], '3m 20s']
+  ]
+  for (const [phase, row, elapsedMs, now, time] of phases) {
+    const run = buildRun('running', [row])
+    assert.deepEqual(attemptModels(row, run).now, now, phase)
+    assert.deepEqual(attemptTime(row, run, T0 + elapsedMs), { text: time, live: true, start: T0 }, phase)
+    const { nodes } = render(run, 'BUILD', T0 + elapsedMs)
+    assert.deepEqual(nodes.filter(n => n.className === 'model active').map(n => n.children[0].text), now, phase)
+    assert.ok(nodes.some(n => n.dataset.liveStart === String(T0)), phase + ' keeps ticking')
+  }
+  assert.deepEqual(attemptModels(phases[2][1], buildRun('running', [])).history.map(row => row.model), ['writer-model', 'reviewer-model'])
+})
+
+test('A failed, unpriced attempt followed by a retry never shows its model as running now', () => {
+  const failed = { attempt_id: 'b-1', state: 'closed', active: false, started_at: at(0), finished_at: at(5),
+    active_models: [{ model: 'model-a' }], model_history: [{ model: 'model-a', state: 'started' }] }
+  assert.deepEqual(attemptModels(failed, running).now, [])
 })
 
 test('Old records and deterministic stages get no model label', () => {
   const run = buildRun('running', [
     { attempt_id: 'b-1', iteration: 1, state: 'closed', active: false, started_at: at(0), finished_at: at(5) },
-    { attempt_id: 'b-2', iteration: 2, state: 'closed', active: false, started_at: at(6), finished_at: at(9), models: [] }
+    { attempt_id: 'b-2', iteration: 2, state: 'closed', active: false, started_at: at(6), finished_at: at(9), active_models: [], model_history: [] }
   ])
-  assert.deepEqual(attemptModels(run.nodes[0].attempts[0], run), [])
-  assert.doesNotMatch(render(run, 'BUILD', T0).text, /Model/)
+  assert.deepEqual(attemptModels(run.nodes[0].attempts[0], run), { now: [], history: [] })
+  const { text, nodes } = render(run, 'BUILD', T0)
+  assert.doesNotMatch(text, /Model call/)
+  assert.equal(nodes.some(n => n.className === 'models'), false)
 })

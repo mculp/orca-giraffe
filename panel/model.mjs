@@ -55,12 +55,15 @@ export function attemptTime(attempt, run, now) {
 
 export const elapsedSince = (start, now) => formatElapsed(Math.floor((now - start) / 1000))
 
-// The models the core recorded for an attempt's calls, in dispatch order. Nothing recorded means no label.
+// What the core recorded about an attempt's model calls. `now` is the models executing right now, shown only while the
+// attempt executes in a running run; `history` is every call in dispatch order. Nothing recorded means no label.
 export function attemptModels(attempt, run) {
-  const rows = Array.isArray(attempt?.models) ? attempt.models : []
-  const active = executing(attempt, run)
-  return rows.filter(row => typeof row?.model === 'string' && row.model.trim())
-    .map(row => ({ model: row.model.trim(), state: typeof row.state === 'string' ? row.state : '', active }))
+  const named = rows => (Array.isArray(rows) ? rows : []).map(row => typeof row === 'string' ? { model: row } : row)
+    .filter(row => typeof row?.model === 'string' && row.model.trim())
+  return {
+    now: executing(attempt, run) ? named(attempt.active_models).map(row => row.model.trim()) : [],
+    history: named(attempt?.model_history).map(row => ({ model: row.model.trim(), state: typeof row.state === 'string' ? row.state : '' }))
+  }
 }
 
 export function ciProgressText(progress) {
