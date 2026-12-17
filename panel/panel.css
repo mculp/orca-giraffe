@@ -548,3 +548,4 @@ select.entry { min-width: 0; text-overflow: ellipsis; cursor: pointer }
 .models { display: flex; flex-wrap: wrap; gap: 4px }
 .model { padding: 0 5px; border-radius: 4px; background: var(--hover); color: var(--dim); font-size: 11px }
 .model.active { color: var(--ink); font-weight: 550; outline: 1px solid currentColor }
+.model.failed, .model.interrupted { color: var(--red) }

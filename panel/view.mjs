@@ -100,7 +100,8 @@ function elapsed(attempt, run, now, style) {
 function modelsView(attempt, run) {
   const { now, history } = attemptModels(attempt, run)
   const calls = history.map(row => {
-    const chip = el('span', 'model', row.model)
+    const ended = ['failed', 'interrupted'].includes(row.state)
+    const chip = el('span', 'model' + (ended ? ' ' + row.state : ''), row.model, ended ? ' · ' + row.state : null)
     if (row.state) chip.title = title(row.state)
     return chip
   })

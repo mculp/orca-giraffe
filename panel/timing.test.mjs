@@ -101,23 +101,23 @@ test('Each attempt keeps its own model history, and only the executing attempt h
     { attempt_id: 'b-1', iteration: 1, state: 'closed', active: false, started_at: at(0), finished_at: at(20),
       active_models: [], model_history: [{ model: 'model-a', state: 'failed' }] },
     { attempt_id: 'b-2', iteration: 2, state: 'open', active: true, started_at: at(30), finished_at: null,
-      active_models: [{ model: 'model-c' }], model_history: [{ model: 'model-b', state: 'finished' }, { model: 'model-c', state: 'started' }] }
+      active_models: ['model-c'], model_history: [{ model: 'model-b', state: 'finished' }, { model: 'model-c', state: 'running' }] }
   ])
   const [first, second] = run.nodes[0].attempts
   assert.deepEqual(attemptModels(first, run), { now: [], history: [{ model: 'model-a', state: 'failed' }] })
   assert.deepEqual(attemptModels(second, run).now, ['model-c'])
   const { text, nodes } = render(run, 'BUILD', T0 + 40_000)
-  assert.match(text, /Running nowmodel-cModel callsmodel-bmodel-c[^]*Model callmodel-a/)
+  assert.match(text, /Running nowmodel-cModel callsmodel-bmodel-c[^]*Model callmodel-a · failed/)
   assert.deepEqual(nodes.filter(n => n.className === 'model active').map(n => n.children[0].text), ['model-c'])
 })
 
 test('A Build attempt ticks through writer, checks and reviewer while only the executing call is running now', () => {
-  const writer = { model: 'writer-model', state: 'finished' }, reviewer = { model: 'reviewer-model', state: 'started' }
+  const writer = { model: 'writer-model', state: 'finished' }, reviewer = { model: 'reviewer-model', state: 'running' }
   const attempt = phase => ({ attempt_id: 'b-1', iteration: 1, state: 'open', active: true, started_at: at(0), finished_at: null, ...phase })
   const phases = [
-    ['writer', attempt({ active_models: [{ model: 'writer-model' }], model_history: [{ ...writer, state: 'started' }] }), 60_000, ['writer-model'], '1m'],
+    ['writer', attempt({ active_models: ['writer-model'], model_history: [{ ...writer, state: 'running' }] }), 60_000, ['writer-model'], '1m'],
     ['checks', attempt({ active_models: [], model_history: [writer] }), 125_000, [], '2m 5s'],
-    ['review', attempt({ active_models: [{ model: 'reviewer-model' }], model_history: [writer, reviewer] }), 200_000, ['reviewer-model'], '3m 20s']
+    ['review', attempt({ active_models: ['reviewer-model'], model_history: [writer, reviewer] }), 200_000, ['reviewer-model'], '3m 20s']
   ]
   for (const [phase, row, elapsedMs, now, time] of phases) {
     const run = buildRun('running', [row])
@@ -132,8 +132,11 @@ test('A Build attempt ticks through writer, checks and reviewer while only the e
 
 test('A failed, unpriced attempt followed by a retry never shows its model as running now', () => {
   const failed = { attempt_id: 'b-1', state: 'closed', active: false, started_at: at(0), finished_at: at(5),
-    active_models: [{ model: 'model-a' }], model_history: [{ model: 'model-a', state: 'started' }] }
+    active_models: ['model-a'], model_history: [{ model: 'model-a', state: 'interrupted' }] }
   assert.deepEqual(attemptModels(failed, running).now, [])
+  const { text, nodes } = render(buildRun('running', [failed]), 'BUILD', T0 + 60_000)
+  assert.match(text, /Model callmodel-a · interrupted/)
+  assert.equal(nodes.some(n => n.className === 'model active'), false)
 })
 
 test('Old records and deterministic stages get no model label', () => {
