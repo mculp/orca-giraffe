@@ -1113,3 +1113,68 @@ test('zero-config empty settings {} discovers config/orca.json and runs observe,
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('live control doctor enriches observe failures without leaking host paths and gracefully falls back on older binaries', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'giraffe-doctor-e2e-'))
+  const brokenRepo = join(dir, 'broken-app')
+  mkdirSync(join(brokenRepo, '.giraffe'), { recursive: true })
+  writeFileSync(join(brokenRepo, '.giraffe/config.yml'), 'base: [unterminated\ngithub_repo: example/broken\n')
+
+  // 1. Live bundled giraffe-rb returns real structured doctor checks on broken config.
+  const host = mockHost({
+    settings: {},
+    results: {
+      'workspace.list': {
+        workspaces: [{ id: 'ws-broken', kind: 'worktree', name: 'broken-app', path: brokenRepo, branch: 'main', hostId: 'local' }],
+        truncated: false
+      },
+      'workspace.readContext': { workspaceId: 'ws-broken', displayName: 'broken-app', branch: 'main', terminals: [] }
+    }
+  })
+  const instance = await mountWorker(worker, { host })
+  try {
+    const failedObserve = await instance.request('runs.observe', {})
+    assert.equal(failedObserve.code, 'configuration')
+    assert.ok(Array.isArray(failedObserve.checks) && failedObserve.checks.length >= 2, 'live doctor checks attached to observe error')
+    const cfgCheck = failedObserve.checks.find(c => c.id === 'config')
+    assert.equal(cfgCheck?.status, 'fail')
+    assert.match(cfgCheck?.summary || '', /parsed|configuration/i)
+    assert.match(cfgCheck?.fix || '', /\.giraffe\/config\.yml/)
+    // Host paths must never leak in checks or error.
+    assert.ok(!JSON.stringify(failedObserve).includes(dir), 'doctor output must not leak host directory')
+
+    // Direct runs.doctor call also works and redacts host paths.
+    const direct = await instance.request('runs.doctor', {})
+    assert.equal(direct.ok, false)
+    assert.ok(direct.checks.some(c => c.id === 'config' && c.status === 'fail'))
+    assert.ok(!JSON.stringify(direct).includes(dir))
+  } finally {
+    await instance.deactivate()
+  }
+
+  // 2. Older external giraffePath binary that rejects {"action":"doctor"} falls back cleanly.
+  const legacyBin = join(dir, 'legacy-giraffe.mjs')
+  writeFileSync(legacyBin, `
+import { readFileSync } from 'node:fs'
+const req = JSON.parse(readFileSync(0, 'utf8'))
+if (req.action === 'doctor') {
+  process.stderr.write(JSON.stringify({ code: 'invalid', error: 'unknown action' }))
+  process.exit(1)
+}
+process.stderr.write(JSON.stringify({ code: 'configuration' }))
+process.exit(1)
+`)
+  const legacyHost = mockHost({
+    settings: { giraffePath: legacyBin, rubyPath: process.execPath, configPath: join(brokenRepo, '.giraffe/config.yml') }
+  })
+  const legacyInstance = await mountWorker(worker, { host: legacyHost })
+  try {
+    const fallback = await legacyInstance.request('runs.observe', {})
+    assert.equal(fallback.code, 'configuration')
+    assert.equal(fallback.checks, undefined, 'older binary without doctor falls back without checks')
+    assert.ok(fallback.error)
+  } finally {
+    await legacyInstance.deactivate()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

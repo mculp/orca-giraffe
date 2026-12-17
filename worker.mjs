@@ -9,7 +9,7 @@ const repository = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9_.-]{1,100}$/
 const identifier = /^[A-Z][A-Z0-9_]*-[1-9][0-9]*$/
 const adoptWorkflow = 'adopt-pr'
 const authoring = ['workflows', 'validate_workflow', 'save_workflow']
-const inspections = ['observe', 'artifact']
+const inspections = ['observe', 'artifact', 'doctor']
 const edits = ['catalog_nodes', 'propose_edit', 'confirm_edit']
 const methods = [...inspections, 'restore', 'review', 'start', 'project_tick', 'answer', 'approve', 'request_changes', 'resume', 'promote', 'cancel', 'sync', ...edits, ...authoring]
 
@@ -132,6 +132,10 @@ function workflowRequest(action, input) {
 
 function validate(action, input) {
   if (action === 'observe') return { args: argumentsFor(input) }
+  if (action === 'doctor') {
+    only(input || {}, [])
+    return {}
+  }
   if (action === 'artifact') {
     only(input, ['id', 'artifact_id'])
     validId(input.id)
@@ -289,8 +293,47 @@ function checkedPullRequestReview(result, expected) {
   }
 }
 
-function checked(result, query) {
+export function sanitizeDoctorText(value, { configPath = '', rootPath = '' } = {}) {
+  if (typeof value !== 'string') return null
+  let text = value.trim()
+  if (!text) return null
+  const relConfig = configPath && rootPath && configPath.startsWith(rootPath + '/')
+    ? configPath.slice(rootPath.length + 1)
+    : configPath ? basename(configPath) : ''
+  if (configPath) text = text.replaceAll(configPath, relConfig)
+  if (rootPath) {
+    text = text.replaceAll(rootPath + '/', '')
+    text = text.replaceAll(rootPath, '.')
+  }
+  // Never leak any remaining absolute host paths (e.g. /Users/..., /tmp/..., /private/..., /var/...).
+  text = text.replace(/(^|[\s("'])\/(?:[^\s),;"']+\/)+([^\s),;"']+)/g, '$1$2')
+  text = text.replace(/(^|[\s("'])\/(?:Users|home|private|tmp|var|opt|Volumes)\b[^\s),;"']*/g, '$1<path>')
+  return text.trim() || null
+}
+
+export function sanitizeDoctorChecks(result, context = {}) {
+  if (!result || typeof result !== 'object' || typeof result.ok !== 'boolean' || !Array.isArray(result.checks)) return null
+  const statuses = new Set(['pass', 'warn', 'fail'])
+  const checks = []
+  for (const raw of result.checks.slice(0, 24)) {
+    if (!raw || typeof raw !== 'object') continue
+    const id = typeof raw.id === 'string' && /^[a-z0-9_-]{1,64}$/i.test(raw.id) ? raw.id : null
+    const status = typeof raw.status === 'string' && statuses.has(raw.status) ? raw.status : null
+    const summary = sanitizeDoctorText(raw.summary, context)
+    if (!id || !status || !summary) continue
+    const detail = sanitizeDoctorText(raw.detail, context)
+    const fix = sanitizeDoctorText(raw.fix, context)
+    checks.push({ id, status, summary, detail: detail === '.' ? null : detail, fix })
+  }
+  return checks.length ? { ok: result.ok, checks } : null
+}
+
+function checked(result, query, context) {
   if (query.action === 'artifact') return checkedArtifact(result, query)
+  if (query.action === 'doctor') {
+    if (result?.error) return result
+    return sanitizeDoctorChecks(result, context) || failure('version')
+  }
   if (result?.error) return result
   if (query.action === 'workflows' || query.action === 'save_workflow') {
     return result?.catalog?.schema_version === 1 && Array.isArray(result.entries) &&
@@ -366,6 +409,7 @@ export async function discoverWorkspaces(orca, exists = existsSync) {
       id: String(w.id),
       name: String(w.name || basename(w.path)),
       branch: w.branch ? String(w.branch) : null,
+      rootPath: w.path,
       configPath,
       focused: Boolean(focused && w.id === focused.id)
     })
@@ -405,7 +449,8 @@ async function resolvePaths(orca, rawSettings, state) {
     return {
       paths: { giraffePath: effectiveGiraffePath, configPath: active.configPath, runsDir, rubyPath },
       workspaces: discovered.map(({ id, name, branch, focused }) => ({ id, name, branch, focused })),
-      activeWorkspace: { id: active.id, name: active.name, branch: active.branch }
+      activeWorkspace: { id: active.id, name: active.name, branch: active.branch },
+      rootPath: active.rootPath
     }
   }
 
@@ -421,10 +466,10 @@ async function handle(orca, state, action, input, signal, lookup, projectLookup)
   if (mismatch) return { code: 'workflow', error: mismatch }
   const resolved = await resolvePaths(orca, await orca.settings.get(), state)
   if (resolved.invalid) return failure('configuration')
-  const { paths, workspaces, activeWorkspace } = resolved
+  const { paths, workspaces, activeWorkspace, rootPath } = resolved
   const { giraffePath, configPath, runsDir } = paths
   if (!giraffePath || !(configPath || runsDir)) return action === 'observe' ? { setup: true } : failure('configuration')
-  if (!inspections.includes(action) && action !== 'restore' && !configPath) return failure('configuration')
+  if ((!inspections.includes(action) || action === 'doctor') && action !== 'restore' && !configPath) return failure('configuration')
 
   const query = { action, ...input }
   if (pr) {
@@ -443,7 +488,16 @@ async function handle(orca, state, action, input, signal, lookup, projectLookup)
       if (query.ticket?.id !== key) return failure('ticket')
     }
   }
-  const reply = checked(await execute(paths, query, args, signal), query)
+  const doctorContext = { configPath, rootPath: rootPath || '' }
+  const reply = checked(await execute(paths, query, args, signal), query, doctorContext)
+  if (action === 'observe' && reply?.error && configPath && ['configuration', 'read', 'workflow', 'executable'].includes(reply.code)) {
+    // Opportunistically attach structured `control` "doctor" checks; older external binaries gracefully fall back.
+    try {
+      const rawDoctor = await execute(paths, { action: 'doctor' }, [], signal)
+      const doc = !rawDoctor?.error ? sanitizeDoctorChecks(rawDoctor, doctorContext) : null
+      if (doc?.checks?.length) reply.checks = doc.checks
+    } catch { /* graceful fallback to local checklist */ }
+  }
   if (action === 'observe' && workspaces.length && reply && typeof reply === 'object') {
     return { ...reply, workspaces, active_workspace: activeWorkspace }
   }

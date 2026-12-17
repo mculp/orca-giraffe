@@ -84,7 +84,9 @@ nav button[aria-pressed=true]:after { content: ""; position: absolute; bottom: -
 .doctor-check-body { min-width: 0; overflow-wrap: anywhere; color: var(--ink) }
 .doctor-check strong { color: var(--ink) }
 .doctor-check.fail strong { color: var(--red) }
-.doctor-hint { margin: 2px 0 0; font-size: 11px }
+.doctor-check.warn strong { color: var(--gold) }
+.doctor-detail, .doctor-hint { margin: 2px 0 0; font-size: 11px }
+.doctor-hint { color: var(--ink) }
 .error-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px }
 .error-actions .compact { color: var(--ink) }
 .error-actions .compact .icon { width: 12px; height: 12px }

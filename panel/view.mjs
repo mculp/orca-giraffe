@@ -165,19 +165,27 @@ export function errorCard(state) {
   box.append(el('strong', 'error-title', heading), el('p', 'reason', message))
 
   if (Array.isArray(state.errorChecks) && state.errorChecks.length) {
+    const rank = status => status === 'fail' ? 0 : status === 'warn' || status === 'warning' ? 1 : 2
+    const ordered = [...state.errorChecks].filter(c => c && typeof c === 'object')
+      .sort((a, b) => rank(a.status) - rank(b.status))
     const list = el('ul', 'doctor-checks')
-    for (const check of state.errorChecks) {
-      if (!check || typeof check !== 'object') continue
+    for (const check of ordered) {
       const ok = check.ok === true || check.status === 'ok' || check.status === 'pass'
       const warn = check.status === 'warn' || check.status === 'warning'
       const tone = ok ? 'ok' : warn ? 'warn' : 'fail'
       const glyph = ok ? 'check' : warn ? 'alert' : 'close'
+      const labelText = check.label || check.name || (check.id ? title(check.id) : 'Check')
+      const summaryText = typeof check.summary === 'string' && check.summary.trim() ? check.summary.trim() : null
+      const detailText = typeof check.detail === 'string' && check.detail.trim() && check.detail.trim() !== summaryText ? check.detail.trim() : null
+      const fixText = typeof check.fix === 'string' && check.fix.trim() ? check.fix.trim()
+        : typeof check.hint === 'string' && check.hint.trim() ? check.hint.trim() : null
       list.append(el('li', 'doctor-check ' + tone,
         icon(glyph),
         el('div', 'doctor-check-body',
-          el('strong', '', String(check.label || check.name || check.id || 'Check')),
-          check.detail ? el('span', 'muted', ' · ' + String(check.detail)) : null,
-          check.hint ? el('p', 'muted doctor-hint', String(check.hint)) : null)))
+          el('strong', '', String(labelText)),
+          summaryText ? el('span', 'muted', ' · ' + summaryText) : (!summaryText && detailText ? el('span', 'muted', ' · ' + detailText) : null),
+          summaryText && detailText && !ok ? el('p', 'muted doctor-detail', detailText) : null,
+          fixText ? el('p', 'muted doctor-hint', fixText) : null)))
     }
     if (list.children.length) box.append(list)
   } else if (code === 'configuration') {

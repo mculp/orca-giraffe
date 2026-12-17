@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { delimiter, join } from 'node:path'
 import { bundledPaths, controllerEnvironment, controllerOptions, discoverRuby } from '../bridge.mjs'
-import { CONFIG_CANDIDATES, findWorkspaceConfig } from '../worker.mjs'
+import { CONFIG_CANDIDATES, findWorkspaceConfig, sanitizeDoctorChecks } from '../worker.mjs'
 import { pullRequest } from './pull-request.mjs'
 import { cleanBlockedReasons, sanitizeWaitReason, stateOf, stopInfo } from './model.mjs'
 import { samplePrReview, samplePrRun, sampleRun, samples } from './sample.mjs'
@@ -388,11 +388,29 @@ test('setup view, errorCard, and cleanErrorText guide configuration fixes and re
       error: 'Configuration checks failed.',
       errorCode: 'configuration',
       errorChecks: [
-        { name: 'Ruby 3.4', status: 'ok', detail: '3.4.2' },
-        { name: 'Config file', status: 'fail', detail: 'Invalid JSON', hint: 'Fix trailing comma in config/orca.json.' }
+        { id: 'ruby_version', status: 'pass', summary: 'Ruby 3.4.2 meets >= 3.3 requirement', detail: null, fix: null },
+        { id: 'config', status: 'fail', summary: 'Config file could not be parsed', detail: 'YAML syntax error on line 1', fix: 'Fix YAML syntax in .giraffe/config.yml' },
+        { id: 'target_ruby', status: 'warn', summary: 'Target Ruby differs', detail: null, fix: 'Install Ruby 3.4.2' }
       ]
     }))
-    assert.match(doctorText, /Ruby 3\.4/)
-    assert.match(doctorText, /Fix trailing comma in config\/orca\.json\./)
+    assert.match(doctorText, /Config.*Config file could not be parsed/)
+    assert.match(doctorText, /YAML syntax error on line 1/)
+    assert.match(doctorText, /Fix YAML syntax in \.giraffe\/config\.yml/)
+    assert.match(doctorText, /Ruby version.*Ruby 3\.4\.2/)
+    assert.ok(doctorText.indexOf('Config file could not be parsed') < doctorText.indexOf('Ruby 3.4.2'), 'failing checks appear before passing checks')
+
+    // sanitizeDoctorChecks strips host paths cleanly and rejects unsupported shapes.
+    const cleaned = sanitizeDoctorChecks({
+      ok: false,
+      checks: [
+        { id: 'config', status: 'fail', summary: 'Bad YAML', detail: 'Syntax error in /Users/dev/app/.giraffe/config.yml', fix: 'Fix /Users/dev/app/.giraffe/config.yml' },
+        { id: 'repo', status: 'pass', summary: 'Git repository is ready', detail: '/Users/dev/app', fix: null }
+      ]
+    }, { configPath: '/Users/dev/app/.giraffe/config.yml', rootPath: '/Users/dev/app' })
+    assert.equal(cleaned.ok, false)
+    assert.equal(cleaned.checks[0].fix, 'Fix .giraffe/config.yml')
+    assert.equal(cleaned.checks[1].detail, null)
+    assert.ok(!JSON.stringify(cleaned).includes('/Users/dev'))
+    assert.equal(sanitizeDoctorChecks({ error: 'unsupported' }), null)
   })
 })

@@ -327,7 +327,7 @@ function refusal(error, fallback) {
   return failure(fallback)
 }
 
-const reading = action => ['observe', 'artifact', 'review', 'workflows', 'validate_workflow', 'catalog_nodes', 'propose_edit'].includes(action)
+const reading = action => ['observe', 'artifact', 'review', 'workflows', 'validate_workflow', 'catalog_nodes', 'propose_edit', 'doctor'].includes(action)
 const pullRequestReview = query => query?.action === 'review' && Boolean(query.pull_request)
 const ghCredentials = ['GH_TOKEN', 'GITHUB_TOKEN', 'GH_CONFIG_DIR']
 const credentials = ['SSH_AUTH_SOCK', ...ghCredentials, 'CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_API_KEY', 'TEMPER_TOKEN']
