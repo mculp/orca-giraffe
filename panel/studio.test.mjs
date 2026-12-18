@@ -283,12 +283,17 @@ test('lossy reparenting is blocked while additive reparenting is allowed', () =>
   assert.equal(isLossyReparent(library, 'proj', 'other'), true)
   assert.throws(() => saveSample(library, { ...entry(library, 'me').template, parent: 'default' }), /Cannot change parent away from proj/)
 
-  const draftParent = { ...child(library, 'draft-proj', 'project', 'default', {}), finish: 'PUBLISH' }
+  const draftParentApproval = makeApproval('w-draft-pub-approval', 'Draft publish signoff', 'PUBLISH')
+  const draftParent = { ...child(library, 'draft-proj', 'project', 'default', {}), finish: 'PUBLISH', nodes: [draftParentApproval] }
   library = saveSample(library, draftParent)
   const draftChild = { ...child(library, 'draft-me', 'personal', 'draft-proj', {}), finish: 'PUBLISH' }
   assert.equal(canContinueDraftToDone(library, draftChild), false)
   assert.throws(() => continueDraftToDone(library, draftChild), /stops before Done/)
   assert.throws(() => layout(library, { ...draftChild, finish: 'DONE' }), /parent workflow stops earlier/)
+  assert.equal(draftChild.parent, 'draft-proj')
+  const draftChildPlan = layout(library, draftChild)
+  assert.ok(draftChildPlan.steps.includes('w-draft-pub-approval'))
+  assert.equal(draftChildPlan.origins.nodes['w-draft-pub-approval'], 'inherited')
 })
 
 function withFakeDom(fn) {
@@ -537,6 +542,9 @@ test('inherited approvals stay locked across descendants and surface in continua
 
   const preview = continuationPreview(library, entry(library, 'mine').template, publishPlan)
   assert.equal(preview.ok, true)
+  assert.ok(preview.plan.steps.includes('w-pub-approval'))
+  assert.equal(preview.plan.origins.nodes['w-pub-approval'], 'inherited')
+  assert.ok(preview.plan.steps.indexOf('w-pub-approval') < preview.plan.steps.indexOf('PUBLISH'))
   assert.ok(preview.added.includes('w-done-approval'))
   assert.equal(preview.plan.origins.nodes['w-done-approval'], 'inherited')
   assert.ok(preview.plan.steps.indexOf('w-done-approval') < preview.plan.steps.indexOf('DONE'))

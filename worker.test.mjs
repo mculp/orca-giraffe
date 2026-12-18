@@ -1,7 +1,7 @@
 import { assert, mockHost, mountWorker, test } from 'orca/testing'
 import { randomUUID } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import * as worker from './worker.mjs'
@@ -1006,13 +1006,15 @@ process.stdout.write(JSON.stringify({ schema_version: 1, runs: [], skipped: 0 })
     const listFailStart = await call('runs.start', { issue: 'ENG-1', request_id: randomUUID(), fingerprint: 'a'.repeat(64), target: sel.target.key })
     assert.equal(listFailStart.code, 'workspace_list')
     // CLI was never executed against pinnedCfg.
-    assert.equal(worker.findWorkspaceConfig(logPath), null)
+    assert.equal(existsSync(logPath), false)
 
     // Recovery: ws-b is still selected.
     failList = false
     const recovered = await call('runs.observe', {})
     assert.equal(recovered.active_workspace.id, 'ws-b')
     assert.equal(recovered.target.kind, 'selected')
+    const calls = readFileSync(logPath, 'utf8').trim().split('\n').map(line => JSON.parse(line))
+    assert.deepEqual(calls, [join(wsB, '.giraffe/config.yml')])
 
     // Disappearing selection: ws-b closes. Observe, review and start fail with 'workspace' and never redirect to pin.
     const countBefore = readFileSync(logPath, 'utf8').trim().split('\n').length
