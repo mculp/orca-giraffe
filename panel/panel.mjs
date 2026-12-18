@@ -66,7 +66,7 @@ function draw() {
   const active = document.activeElement?.dataset
   const previous = window.scrollY
   const repoOptions = !state.preview && !state.form && !studio ? repositoryOptions(state) : []
-  const showPicker = repoOptions.length > 1 || (state.target?.kind === 'none' && repoOptions.length > 0)
+  const showPicker = repoOptions.length > 1 || ((state.target?.kind === 'none' || state.repositorySwitchError) && repoOptions.length > 0)
   $('source').hidden = showPicker
   $('source').textContent = state.preview ? 'Preview' : state.setup ? 'Setup' : state.target?.kind === 'pinned' ? 'Pinned' : 'Local'
   $('source').title = state.preview ? '' :
@@ -85,6 +85,13 @@ function draw() {
       })
       wsPicker.replaceChildren(...options)
       wsPicker.value = selectedRepositoryValue(state)
+      if (state.repositorySwitchError) {
+        const prompt = document.createElement('option')
+        prompt.textContent = 'Choose a repository'
+        prompt.disabled = true
+        wsPicker.prepend(prompt)
+        prompt.selected = true
+      }
     }
   }
   $('new').hidden = !!state.form || !(state.preview || state.project)
@@ -95,6 +102,9 @@ function draw() {
   $('browse').setAttribute('aria-pressed', String(state.browse))
   $('notice').replaceChildren()
   if (state.error) $('notice').append(errorCard(state))
+  if (state.repositorySwitchError && !state.form && !state.preview) {
+    $('notice').append(el('p', 'notice failed', state.repositorySwitchError))
+  }
   if (state.form) {
     $('content').replaceChildren(formView(state))
     return
@@ -603,6 +613,7 @@ async function switchRepository(value, { inForm = false } = {}) {
   const workspace_id = value ? value : null
   if (!inForm) {
     const wasBrowsing = state.browse
+    state.repositorySwitchError = null
     reset()
     const sequence = epoch
     select(null)
@@ -613,9 +624,13 @@ async function switchRepository(value, { inForm = false } = {}) {
       const reply = await host.request('runs.select_workspace', { workspace_id }, { timeoutMs: 10000 })
       if (sequence !== epoch) return
       applyTarget(reply)
-      if (reply?.error) state.error = cleanErrorText(reply.error)
-    } catch { /* refresh will report any error */ }
+      if (reply?.error) state.repositorySwitchError = cleanErrorText(reply.error)
+    } catch {
+      if (sequence !== epoch) return
+      state.repositorySwitchError = 'Could not switch repository. Choose a repository to try again.'
+    }
     if (sequence !== epoch) return
+    if (state.repositorySwitchError) state.browse = true
     void refresh(null, true)
     return
   }

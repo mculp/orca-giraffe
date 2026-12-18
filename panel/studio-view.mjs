@@ -187,7 +187,7 @@ function diagram(studio) {
     buttons.append(apply)
   } else {
     buttons.append(button('primary', 'use', '', 'Use for new run', icon('next')))
-    if (draft.id !== 'default' && draft.id !== adoptPrId && draft.scope !== 'personal') {
+    if (!builtin && draft.scope !== 'personal') {
       buttons.append(button('back', 'extend', '', icon('branch'), 'Build on this workflow'))
     }
   }
