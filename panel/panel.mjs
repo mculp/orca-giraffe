@@ -4,13 +4,17 @@ import { adoptPrId, sampleLibrary, entry, choices } from './studio-model.mjs'
 import { browser, cleanErrorText, connect, el, errorCard, icon, inspect } from './view.mjs'
 import { openArtifact } from './artifact.mjs'
 import { elapsedSince, mergeRun } from './model.mjs'
-import { batchProgress, chooseWorkflow, formView, intent, newRun, prefer, restoreRun, runAction, updateEntry } from './forms.mjs'
+import { batchProgress, chooseWorkflow, formView, intent, newRun, prefer, repositoryOptions, restoreRun, runAction, selectedRepositoryValue, updateEntry } from './forms.mjs'
 import { advance, openEdit } from './gate.mjs'
 import { analyzePreview, arrival, jumpPath, leaveLevel, levelStore, rootTrail, trailFor } from './project-model.mjs'
 
 const $ = id => document.getElementById(id)
 const host = window.orca?.plugin
-const state = { rows: [], workspaces: [], activeWorkspace: null, preview: false, browse: false, tab: 'Workflow', trail: [], pending: null, expandedQuestions: {} }
+const state = {
+  rows: [], workspaces: [], activeWorkspace: null, focusedWorkspace: null,
+  pinned: false, target: null, targetKey: null, pinnedRepo: null,
+  preview: false, browse: false, tab: 'Workflow', trail: [], pending: null, expandedQuestions: {}
+}
 let store
 try { store = levelStore(localStorage) } catch { store = levelStore({ getItem() { return null }, setItem() {} }) }
 let saveTimer
@@ -41,31 +45,46 @@ function tick() {
   for (const node of live) node.textContent = elapsedSince(Number(node.dataset.liveStart), Date.now())
 }
 
+function applyTarget(reply) {
+  if (!reply || typeof reply !== 'object') return
+  if (Array.isArray(reply.workspaces)) state.workspaces = reply.workspaces
+  if (reply.active_workspace !== undefined) state.activeWorkspace = reply.active_workspace || null
+  if (reply.focused_workspace !== undefined) state.focusedWorkspace = reply.focused_workspace || null
+  if (typeof reply.pinned === 'boolean') state.pinned = reply.pinned
+  if (reply.target && typeof reply.target === 'object') {
+    state.target = reply.target
+    state.targetKey = reply.target.key || null
+  }
+  if (!state.pinned) state.pinnedRepo = null
+  else if (state.target?.kind === 'pinned' && reply.project?.github_repo) state.pinnedRepo = reply.project.github_repo
+}
+
 function draw() {
   const search = document.activeElement?.classList.contains('search')
   const editing = document.activeElement?.id === 'edit-text'
   const caret = (search || editing) && document.activeElement.selectionStart
   const active = document.activeElement?.dataset
   const previous = window.scrollY
-  const multiWorkspace = !state.preview && !state.form && !studio && (state.workspaces?.length || 0) > 1
-  $('source').hidden = multiWorkspace
-  $('source').textContent = state.preview ? 'Preview' : state.setup ? 'Setup' : 'Local'
-  $('source').title = !state.preview && state.activeWorkspace ? state.activeWorkspace.name : ''
+  const repoOptions = !state.preview && !state.form && !studio ? repositoryOptions(state) : []
+  const showPicker = repoOptions.length > 1 || (state.target?.kind === 'none' && repoOptions.length > 0)
+  $('source').hidden = showPicker
+  $('source').textContent = state.preview ? 'Preview' : state.setup ? 'Setup' : state.target?.kind === 'pinned' ? 'Pinned' : 'Local'
+  $('source').title = state.preview ? '' :
+    state.target?.kind === 'pinned' ? (state.project?.github_repo ? 'Pinned in Settings: ' + state.project.github_repo : 'Pinned in Settings') :
+    state.activeWorkspace ? state.activeWorkspace.name : ''
   $('source').className = state.preview ? 'sample' : ''
   const wsPicker = $('workspace')
   if (wsPicker) {
-    wsPicker.hidden = !multiWorkspace
-    if (multiWorkspace) {
-      const counts = new Map()
-      for (const w of state.workspaces) counts.set(w.name, (counts.get(w.name) || 0) + 1)
-      const options = state.workspaces.map(w => {
+    wsPicker.hidden = !showPicker
+    if (showPicker) {
+      const options = repoOptions.map(item => {
         const option = document.createElement('option')
-        option.value = w.id
-        option.textContent = counts.get(w.name) > 1 && w.branch ? `${w.name} (${w.branch})` : w.name
+        option.value = item.value
+        option.textContent = item.label
         return option
       })
       wsPicker.replaceChildren(...options)
-      if (state.activeWorkspace?.id) wsPicker.value = state.activeWorkspace.id
+      wsPicker.value = selectedRepositoryValue(state)
     }
   }
   $('new').hidden = !!state.form || !(state.preview || state.project)
@@ -196,8 +215,7 @@ async function refresh(id = currentId(), manual = false) {
   const request = async input => {
     const reply = await host.request('runs.observe', input, { signal: inFlight.signal, timeoutMs: 15000 })
     if (sequence !== epoch) throw new Error('Superseded')
-    if (reply.workspaces) state.workspaces = reply.workspaces
-    if (reply.active_workspace !== undefined) state.activeWorkspace = reply.active_workspace
+    applyTarget(reply)
     if (reply.error) {
       throw Object.assign(new Error(cleanErrorText(reply.error)), {
         code: reply.code || null,
@@ -209,25 +227,55 @@ async function refresh(id = currentId(), manual = false) {
   if (manual) $('refresh').classList.add('busy')
   try {
     const previous = state.run
+    const previousTargetKey = state.targetKey
+    const previousTarget = JSON.stringify([state.workspaces, state.activeWorkspace, state.focusedWorkspace, state.pinned, state.target])
     const after = id === previous?.run_id && !manual ? previous?.next_cursor : undefined
     state.requested = id
-    let data = await request(id ? (after === undefined ? { id } : { id, after }) : {})
+    let data
+    let drifted = false
+    try {
+      data = await request(id ? (after === undefined ? { id } : { id, after }) : {})
+    } catch (err) {
+      if (sequence !== epoch) return
+      if (!id || !previousTargetKey || state.targetKey === previousTargetKey) throw err
+      // Focus drifted to a different run store where the previous run ID does not exist.
+      drifted = true
+      const wasBrowsing = state.browse
+      select(null)
+      state.browse = wasBrowsing
+      id = null
+      data = await request({})
+    }
+    if (!drifted && previousTargetKey && state.targetKey !== previousTargetKey) {
+      drifted = true
+      const wasBrowsing = state.browse
+      select(null)
+      state.browse = wasBrowsing
+      if (id && !data.runs?.some(r => r.run_id === id)) id = null
+    }
     if (!id && data.runs?.length && !state.browse) {
       state.rows = data.runs
       id = data.runs.find(r => r.run_id === preferred)?.run_id || data.runs[0].run_id
       state.requested = id
       data = await request({ id })
     }
-    if (data.setup && !state.browse && !state.run) return preview()
-    const run = data.run ? mergeRun(previous, data.run) :
-      state.browse && data.runs?.some(r => r.run_id === previous?.run_id) ? previous : null
+    if (data.setup && !state.browse && !state.run && !(data.workspaces?.length > 0)) return preview()
+    const prior = drifted ? null : previous
+    const run = data.run ? mergeRun(prior, data.run) :
+      state.browse && !drifted && data.runs?.some(r => r.run_id === previous?.run_id) ? previous : null
+    const nextTarget = JSON.stringify([data.workspaces || [], data.active_workspace || null, data.focused_workspace || null, Boolean(data.pinned), data.target || null])
     // Artifact and sync journals can change without moving the event cursor.
-    const same = !state.error && !manual && previous && run && JSON.stringify(previous) === JSON.stringify(run)
+    const same = !drifted && !state.error && !manual && prior && run && previousTarget === nextTarget && JSON.stringify(prior) === JSON.stringify(run)
     Object.assign(state, {
       rows: data.runs || [], setup: data.setup, skipped: data.skipped, project: data.project,
       workspaces: data.workspaces || [], activeWorkspace: data.active_workspace || null,
+      focusedWorkspace: data.focused_workspace || null,
+      pinned: Boolean(data.pinned),
+      target: data.target || null,
+      targetKey: data.target?.key || null,
       error: null, errorCode: null, errorChecks: null, run
     })
+    applyTarget(data)
     if (!state.browse && !run && data.project && !id && !data.runs.length) return show(newRun(state), false)
     if (run) {
       preferred = run.run_id
@@ -268,7 +316,10 @@ function local() {
   studio?.resize.disconnect()
   studio = null
   select(null)
-  Object.assign(state, { preview: false, browse: true, rows: [], skipped: 0, setup: !host, query: '', project: null })
+  Object.assign(state, {
+    preview: false, browse: true, rows: [], skipped: 0, setup: !host, query: '', project: null,
+    workspaces: [], activeWorkspace: null, focusedWorkspace: null, pinned: false, target: null, targetKey: null, pinnedRepo: null
+  })
   draw()
   if (host) void refresh(null, true)
 }
@@ -321,7 +372,7 @@ function openStudio() {
   studio = new Studio(root, {
     host, preview: state.preview, library: state.preview ? state.samples : null,
     id: previous?.workflow?.id || state.run?.workflow?.id || 'default',
-    repository: state.project?.github_repo, returnLabel: previous ? 'New run' : 'Runs',
+    repository: state.project?.github_repo, target: previous?.target ?? state.targetKey, returnLabel: previous ? 'New run' : 'Runs',
     close(library, id) {
       studio = null
       if (library) {
@@ -329,7 +380,8 @@ function openStudio() {
         else state.project = { ...state.project, workflows: choices(library) }
       }
       if (id || previous) {
-        const issueWorkflow = id && id !== adoptPrId ? id : previous?.issueWorkflow?.id
+        const priorIssue = typeof previous?.issueWorkflow === 'string' ? previous.issueWorkflow : previous?.issueWorkflow?.id
+        const issueWorkflow = id && id !== adoptPrId ? id : priorIssue
         return show(newRun(state, previous?.text, id || previous?.workflow?.id, { issueWorkflow }))
       }
       draw()
@@ -460,6 +512,9 @@ async function submit(form) {
   if (state.form !== form) return
   form.busy = false
   if (reply.error) {
+    if ((form.action === 'review' || form.action === 'start') && (reply.code === 'changed' || reply.code === 'configuration') && !state.preview && host) {
+      return void handleFormDrift(form, reply)
+    }
     failed(form, payload, reply)
     draw()
     return
@@ -496,22 +551,106 @@ $('notice').onclick = event => {
   if (action === 'retry-observe') return void refresh(currentId(), true)
   if (action === 'switch') return state.preview ? local() : preview()
 }
-if ($('workspace')) {
-  $('workspace').onchange = async event => {
-    const id = event.target.value
-    if (!host || !id || state.form?.busy) return
+async function handleFormDrift(form, reply) {
+  const previousTarget = form.action === 'start' ? form.plan?.target : form.target
+  const savedText = form.text
+  const sequence = epoch
+  form.busy = true
+  draw()
+  try {
+    const data = await host.request('runs.observe', {}, { timeoutMs: 15000 })
+    if (sequence !== epoch) return
+    Object.assign(state, {
+      rows: data.runs || [], setup: Boolean(data.setup), skipped: data.skipped || 0,
+      project: data.error ? null : (data.project || null),
+      workspaces: data.workspaces || [], activeWorkspace: data.active_workspace || null,
+      focusedWorkspace: data.focused_workspace || null,
+      pinned: Boolean(data.pinned), target: data.target || null, targetKey: data.target?.key || null,
+      error: null, errorCode: null, errorChecks: null
+    })
+    applyTarget(data)
+    if (previousTarget && state.targetKey && previousTarget !== state.targetKey) {
+      state.run = null
+      state.requested = null
+    }
+  } catch { /* fall through and return to a fresh review with the drift message */ }
+  if (sequence !== epoch) return
+  const sameTarget = Boolean(previousTarget && state.targetKey && previousTarget === state.targetKey)
+  const issueWorkflow = typeof form.issueWorkflow === 'string' ? form.issueWorkflow : form.issueWorkflow?.id
+  const next = newRun(state, savedText, sameTarget ? form.workflow?.id : undefined, sameTarget ? { issueWorkflow } : {})
+  next.error = cleanErrorText(reply.error)
+  form.busy = false
+  show(next, false)
+}
+
+async function switchRepository(value, { inForm = false } = {}) {
+  if (!host || state.form?.busy || value === 'no-repository') return
+  const workspace_id = value ? value : null
+  if (!inForm) {
     const wasBrowsing = state.browse
     reset()
+    const sequence = epoch
     select(null)
     Object.assign(state, { browse: wasBrowsing, rows: [], project: null, skipped: 0, query: '', setup: false })
     $('notice').replaceChildren()
-    $('content').replaceChildren(el('p', 'opening', 'Switching workspace…'))
+    $('content').replaceChildren(el('p', 'opening', 'Switching repository…'))
     try {
-      const reply = await host.request('runs.select_workspace', { workspace_id: id }, { timeoutMs: 10000 })
-      state.workspaces = reply.workspaces || state.workspaces
-      state.activeWorkspace = reply.active_workspace || state.activeWorkspace
+      const reply = await host.request('runs.select_workspace', { workspace_id }, { timeoutMs: 10000 })
+      if (sequence !== epoch) return
+      applyTarget(reply)
+      if (reply?.error) state.error = cleanErrorText(reply.error)
     } catch { /* refresh will report any error */ }
+    if (sequence !== epoch) return
     void refresh(null, true)
+    return
+  }
+  const currentForm = state.form
+  if (!currentForm) return
+  const savedText = currentForm.text
+  reset()
+  const sequence = epoch
+  currentForm.busy = true
+  currentForm.error = null
+  state.project = null
+  draw()
+  let switchError = null
+  try {
+    const reply = await host.request('runs.select_workspace', { workspace_id }, { timeoutMs: 10000 })
+    if (sequence !== epoch) return
+    applyTarget(reply)
+    if (reply?.error) switchError = cleanErrorText(reply.error)
+  } catch {
+    if (sequence !== epoch) return
+    switchError = 'Could not switch repository.'
+  }
+  try {
+    const data = await host.request('runs.observe', {}, { timeoutMs: 15000 })
+    if (sequence !== epoch) return
+    Object.assign(state, {
+      rows: data.runs || [], setup: Boolean(data.setup), skipped: data.skipped || 0,
+      project: data.error ? null : (data.project || null),
+      workspaces: data.workspaces || [], activeWorkspace: data.active_workspace || null,
+      focusedWorkspace: data.focused_workspace || null,
+      pinned: Boolean(data.pinned), target: data.target || null, targetKey: data.target?.key || null,
+      run: null, requested: null, error: null, errorCode: null, errorChecks: null
+    })
+    applyTarget(data)
+    if (!switchError && data.error) switchError = cleanErrorText(data.error)
+  } catch {
+    if (sequence !== epoch) return
+    if (!switchError) switchError = 'Could not load the selected repository.'
+  }
+  if (sequence !== epoch) return
+  const next = newRun(state, savedText)
+  if (switchError) next.error = switchError
+  state.form.busy = false
+  show(next, false)
+  $('repository')?.focus({ preventScroll: true })
+}
+
+if ($('workspace')) {
+  $('workspace').onchange = event => {
+    void switchRepository(event.target.value, { inForm: false })
   }
 }
 $('content').oninput = event => {
@@ -555,6 +694,10 @@ $('content').oninput = event => {
 }
 $('content').onchange = event => {
   if (studio || state.form?.busy) return
+  if (event.target.id === 'repository') {
+    void switchRepository(event.target.value, { inForm: true })
+    return
+  }
   if (event.target.name === 'recovery-edits' && state.form?.recovery) {
     state.form.recovery.edits = event.target.value === 'discard' ? 'discard' : 'keep'
     return
