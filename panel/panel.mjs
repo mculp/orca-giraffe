@@ -216,11 +216,14 @@ async function refresh(id = currentId(), manual = false) {
     const reply = await host.request('runs.observe', input, { signal: inFlight.signal, timeoutMs: 15000 })
     if (sequence !== epoch) throw new Error('Superseded')
     if (reply.target && (reply.target.key || null) !== state.targetKey) {
-      state.project = null
-      $('new').hidden = true
-      $('studio').hidden = true
+      const browse = state.browse
+      select(null)
+      Object.assign(state, { browse, project: null, rows: [], skipped: 0 })
+      applyTarget(reply)
+      draw()
+    } else {
+      applyTarget(reply)
     }
-    applyTarget(reply)
     if (reply.error) {
       throw Object.assign(new Error(cleanErrorText(reply.error)), {
         code: reply.code || null,
@@ -619,7 +622,7 @@ async function switchRepository(value, { inForm = false } = {}) {
   const sequence = epoch
   currentForm.busy = true
   currentForm.error = null
-  state.project = null
+  Object.assign(state, { project: null, run: null, requested: null, rows: [], skipped: 0 })
   draw()
   let switchError = null
   try {
@@ -640,7 +643,7 @@ async function switchRepository(value, { inForm = false } = {}) {
       workspaces: data.workspaces || [], activeWorkspace: data.active_workspace || null,
       focusedWorkspace: data.focused_workspace || null,
       pinned: Boolean(data.pinned), target: data.target || null, targetKey: data.target?.key || null,
-      run: null, requested: null, error: null, errorCode: null, errorChecks: null
+      error: null, errorCode: null, errorChecks: null
     })
     applyTarget(data)
     if (!switchError && data.error) switchError = cleanErrorText(data.error)

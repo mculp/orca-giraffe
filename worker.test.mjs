@@ -939,6 +939,15 @@ if (query.action === 'review') {
     assert.equal(driftedReview.code, 'changed')
     const afterDrift = readFileSync(logPath, 'utf8').trim().split('\n').length
     assert.equal(afterDrift, beforeDrift)
+
+    await call('runs.select_workspace', { workspace_id: 'ws-b' })
+    const configB = join(wsB, '.giraffe/config.yml')
+    writeFileSync(configB, '\n# Updated configuration\n', { flag: 'a' })
+    assert.equal((await call('runs.review', { issue: 'ENG-1', target: rev.target })).code, 'changed')
+    assert.equal((await call('runs.start', { issue: 'ENG-1', request_id: reqId, fingerprint: fp, target: rev.target })).code, 'changed')
+    assert.equal(readFileSync(logPath, 'utf8').trim().split('\n').length, afterDrift)
+    const updated = await call('runs.observe', {})
+    assert.notEqual(updated.target.key, rev.target)
   } finally {
     dispose()
     rmSync(dir, { recursive: true, force: true })

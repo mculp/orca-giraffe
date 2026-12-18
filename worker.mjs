@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { existsSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { basename, isAbsolute, join } from 'node:path'
 import { bundledPaths, execute, failure, issueFromOrca, projectFromOrca } from './bridge.mjs'
 import { pullRequest } from './panel/pull-request.mjs'
@@ -426,7 +426,13 @@ export async function discoverWorkspaces(orca, exists = existsSync) {
 }
 
 // Identifies the configuration a review was made against without disclosing its path.
-const targetKey = configPath => createHash('sha256').update(configPath || '').digest('hex').slice(0, 16)
+function targetKey(configPath) {
+  try {
+    return createHash('sha256').update(configPath).update('\0').update(readFileSync(configPath)).digest('hex').slice(0, 16)
+  } catch {
+    return null
+  }
+}
 
 const workspaceListError = () => ({ code: 'workspace_list', error: 'Could not read open workspaces from Orca. Try again.' })
 const workspaceMissingError = () => ({ code: 'workspace', error: 'That workspace is no longer open or has no Giraffe configuration. Choose another repository.' })
@@ -481,14 +487,16 @@ async function resolveTarget(orca, state, options = {}) {
         target: { kind: 'none', key: null }
       }
     }
-    if (selecting) state.selectedId = wantedId
+    const key = targetKey(selected.configPath)
+    if (selecting && key) state.selectedId = wantedId
     return {
+      ...(key ? {} : { error: failure('configuration') }),
       paths: { giraffePath: effectiveGiraffePath, configPath: selected.configPath, runsDir, rubyPath },
       workspaces: publicWorkspaces,
       activeWorkspace: pick(selected),
       focused,
       pinned,
-      target: { kind: 'selected', key: targetKey(selected.configPath) },
+      target: { kind: 'selected', key },
       rootPath: selected.rootPath
     }
   }
@@ -497,13 +505,15 @@ async function resolveTarget(orca, state, options = {}) {
   const active = configPath ? null : discovered.find(w => w.focused) || null
   const effectiveConfig = active ? active.configPath : configPath
   const kind = configPath ? 'pinned' : active ? 'focused' : 'none'
+  const key = effectiveConfig ? targetKey(effectiveConfig) : null
   return {
+    ...(effectiveConfig && !key ? { error: failure('configuration') } : {}),
     paths: { giraffePath: effectiveGiraffePath, configPath: effectiveConfig, runsDir, rubyPath },
     workspaces: publicWorkspaces,
     activeWorkspace: active ? pick(active) : null,
     focused,
     pinned,
-    target: { kind, key: effectiveConfig ? targetKey(effectiveConfig) : null },
+    target: { kind, key },
     rootPath: active?.rootPath
   }
 }
