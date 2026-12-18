@@ -525,7 +525,7 @@ async function submit(form) {
   if (state.form !== form) return
   form.busy = false
   if (reply.error) {
-    if ((form.action === 'review' || form.action === 'start') && (reply.code === 'changed' || reply.code === 'configuration') && !state.preview && host) {
+    if ((form.action === 'review' || form.action === 'start') && ['changed', 'configuration', 'workspace'].includes(reply.code) && !state.preview && host) {
       return void handleFormDrift(form, reply)
     }
     failed(form, payload, reply)
