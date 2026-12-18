@@ -574,16 +574,19 @@ async function handleFormDrift(form, reply) {
       error: null, errorCode: null, errorChecks: null
     })
     applyTarget(data)
-    if (previousTarget && state.targetKey && previousTarget !== state.targetKey) {
+    if (data.error) reply = data
+    if (previousTarget !== state.targetKey) {
       state.run = null
       state.requested = null
     }
-  } catch { /* fall through and return to a fresh review with the drift message */ }
+  } catch {
+    if (!reply.error) reply = { error: 'Could not rescan workspaces.' }
+  }
   if (sequence !== epoch) return
   const sameTarget = Boolean(previousTarget && state.targetKey && previousTarget === state.targetKey)
   const issueWorkflow = typeof form.issueWorkflow === 'string' ? form.issueWorkflow : form.issueWorkflow?.id
   const next = newRun(state, savedText, sameTarget ? form.workflow?.id : undefined, sameTarget ? { issueWorkflow } : {})
-  next.error = cleanErrorText(reply.error)
+  next.error = reply.error ? cleanErrorText(reply.error) : null
   form.busy = false
   show(next, false)
 }
@@ -743,6 +746,7 @@ $('content').onclick = event => {
   if (action === 'new') return show(newRun(state))
   if (action === 'restore') return show(restoreRun(state))
   if (action === 'studio') return openStudio()
+  if (action === 'rescan-repositories' && host && state.form && !state.form.busy) return void handleFormDrift(state.form, {})
   if (action === 'answer-batch') return show(runAction(state, 'answer', 'all'))
   if (['answer', 'approve', 'resume', 'promote', 'cancel', 'sync', 'project_tick'].includes(action)) return show(runAction(state, action, value))
   if (action === 'browse') return browse()

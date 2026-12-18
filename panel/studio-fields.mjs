@@ -63,9 +63,7 @@ export function metadata(studio) {
   const { draft, library } = studio
   const base = isBuiltin(draft)
   const form = studio.editing
-  const lockedParentId = studio.baseParent && studio.baseParent !== 'default'
-    ? studio.baseParent
-    : (!base && draft.parent !== 'default' ? draft.parent : null)
+  const lockedParentId = studio.baseParent !== 'default' ? studio.baseParent : null
   const lockedParent = lockedParentId ? entry(library, lockedParentId) : null
   const parent = entry(library, form.parent)
   const finish = stages(library.catalog, parent.plan.finish)

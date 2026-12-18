@@ -78,7 +78,7 @@ export function workspaceLabels(workspaces = []) {
 export function repositoryOptions(state) {
   if (state?.preview) return []
   const workspaces = state?.workspaces || []
-  if (!workspaces.length && !state.pinned) return []
+  if (!workspaces.length && !state.pinned && state.target?.kind !== 'none') return []
   const labels = workspaceLabels(workspaces)
   const options = []
   if (state.target?.kind === 'none') {
@@ -87,6 +87,8 @@ export function repositoryOptions(state) {
   if (state.pinned) {
     const pinnedLabel = state.pinnedRepo ? 'Pinned in Settings (' + state.pinnedRepo + ')' : 'Pinned in Settings'
     options.push({ value: '', label: pinnedLabel, kind: 'pinned' })
+  } else if (workspaces.length || state.target?.kind === 'none') {
+    options.push({ value: '', label: 'Follow focused workspace', kind: 'focused' })
   }
   for (const w of workspaces) {
     options.push({ value: w.id, label: labels.get(w.id) || w.name, kind: 'workspace', workspace: w })
@@ -97,7 +99,7 @@ export function repositoryOptions(state) {
 export function selectedRepositoryValue(state) {
   const kind = state?.target?.kind
   if (kind === 'none') return 'no-repository'
-  if (kind === 'pinned') return ''
+  if (kind === 'pinned' || kind === 'focused') return ''
   return state?.activeWorkspace?.id || ''
 }
 
@@ -377,14 +379,17 @@ function repositorySourceHelp(state) {
 
 function repositoryChooser(form, state) {
   const options = repositoryOptions(state)
-  if (options.length <= 1) return null
+  if (state.preview) return null
+  const rescan = button('compact', 'rescan-repositories', '', 'Rescan workspaces')
+  rescan.disabled = !!form.busy
+  if (options.length <= 1) return rescan
   const picker = select('repository', selectedRepositoryValue(state), options.map(o => [o.value, o.label]))
   picker.id = 'repository'
   picker.disabled = !!form.busy
   const label = el('label', 'caption', 'Change repository')
   label.htmlFor = picker.id
   const help = repositorySourceHelp(state)
-  const box = el('div', 'wf-chooser repo-chooser', label, picker, help ? el('p', 'wf-help', help) : null)
+  const box = el('div', 'wf-chooser repo-chooser', label, picker, rescan, help ? el('p', 'wf-help', help) : null)
   box.style.margin = '0 0 18px'
   return box
 }
