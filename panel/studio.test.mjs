@@ -250,6 +250,17 @@ test('built-ins copy on edit except Adopt PR which is explicitly plan-only and u
   assert.throws(() => restoreStage(adopt, 'REPRODUCE'), /plan-only/)
 })
 
+test('continuing a stored Draft PR override preserves its pre-Publish approval', () => {
+  const library = sampleLibrary()
+  const approval = { id: 'w-publish-gate', name: 'Publish gate', kind: 'approval', before: 'PUBLISH', after: [], prompt: 'Approve publishing?' }
+  const override = { ...entry(library, 'giraffe-draft-pr').template, nodes: [approval], removed: ['REPRODUCE'] }
+  const continued = continueDraftToDone(library, override)
+  const plan = layout(library, continued)
+  assert.deepEqual(plan.nodes.filter(node => node.id === approval.id), [approval])
+  assert.equal(plan.dependencies.PUBLISH.filter(id => id === approval.id).length, 1)
+  assert.ok(!plan.steps.includes('REPRODUCE'))
+})
+
 test('continuing Draft PR to Done adds exact CI Watch and Bot Feedback stages and allows restoring removed stages', () => {
   const library = sampleLibrary()
   const draftPr = entry(library, 'giraffe-draft-pr').template

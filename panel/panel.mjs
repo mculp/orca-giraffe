@@ -215,6 +215,11 @@ async function refresh(id = currentId(), manual = false) {
   const request = async input => {
     const reply = await host.request('runs.observe', input, { signal: inFlight.signal, timeoutMs: 15000 })
     if (sequence !== epoch) throw new Error('Superseded')
+    if (reply.target && (reply.target.key || null) !== state.targetKey) {
+      state.project = null
+      $('new').hidden = true
+      $('studio').hidden = true
+    }
     applyTarget(reply)
     if (reply.error) {
       throw Object.assign(new Error(cleanErrorText(reply.error)), {

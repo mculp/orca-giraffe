@@ -365,7 +365,7 @@ export class Studio {
   }
 
   apply(data) {
-    if (this.readOnly) return
+    if (this.mode === 'meta' ? this.editing?.id === adoptPrId : this.readOnly) return
     if (this.mode === 'meta') {
       const updated = { ...this.editing, ...Object.fromEntries(data), name: data.get('name').trim() }
       if (!updated.name) return this.errorMessage('Enter a workflow name.')

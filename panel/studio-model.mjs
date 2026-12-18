@@ -180,14 +180,13 @@ export const choices = library => library.entries.map(({ plan }) => ({
 export function duplicate(template, extend = false) {
   if (template.id === adoptPrId) throw new Error('Adopt PR is a built-in, plan-only workflow and cannot be copied or extended.')
   const base = isBuiltin(template)
-  const fork = base || extend
-  const keepPresetSettings = base && !extend && template.project_mode
-  const result = { ...copy(template), id: uuid(), parent: extend ? template.id : template.parent, version: 0,
+  const inheritsSource = extend || template.id === 'default'
+  const result = { ...copy(template), id: uuid(), parent: inheritsSource ? template.id : template.parent, version: 0,
     name: base ? 'My workflow' : (template.name.slice(0, 54) + (extend ? ' · Custom' : ' · Copy')),
-    nodes: fork ? [] : copy(template.nodes), settings: fork && !keepPresetSettings ? {} : copy(template.settings),
-    scope: fork ? 'personal' : template.scope }
+    ...(inheritsSource ? { nodes: [], settings: {} } : {}),
+    scope: base || extend ? 'personal' : template.scope }
   // A child inherits its parent's connections, skips and loops; it must not restate them as its own.
-  if (fork) for (const key of ['edges', 'removed', 'loops', 'skips']) delete result[key]
+  if (inheritsSource) for (const key of ['edges', 'removed', 'loops', 'skips']) delete result[key]
   return result
 }
 

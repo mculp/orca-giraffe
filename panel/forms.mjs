@@ -146,7 +146,7 @@ export function newRun(state, text, selected, options = {}) {
   const pr = pullRequest(resolvedText)
   const issueWorkflow = (options.issueWorkflow && nonPr.find(w => w.id === options.issueWorkflow)) ||
     (selected && nonPr.find(w => w.id === selected)) || preferredWorkflow
-  const workflow = pr ? adopt : ((selected && choicesHere.find(w => w.id === selected)) || preferredWorkflow)
+  const workflow = pr ? adopt : issueWorkflow
   const targetKey = state.target?.key ?? state.targetKey
   return { action: 'review', text: resolvedText, pr, project, workflow, issueWorkflow, target: targetKey, ...preference }
 }
