@@ -1,7 +1,7 @@
 import { assert, mockHost, mountWorker, test } from 'orca/testing'
 import { randomUUID } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import * as worker from './worker.mjs'
@@ -836,13 +836,235 @@ process.stdout.write(JSON.stringify({ schema_version: 1, runs: [], skipped: 0 })
   const instance = await mountWorker(worker, { host })
   try {
     const reply = await instance.request('runs.observe', {})
-    assert.equal(reply.workspaces, undefined)
+    assert.deepEqual(reply.workspaces.map(w => w.id), ['ws-a'])
+    assert.equal(reply.active_workspace, null)
+    assert.equal(reply.pinned, true)
+    assert.equal(reply.target.kind, 'pinned')
+    assert.match(reply.target.key, /^[0-9a-f]{16}$/)
     const seen = JSON.parse(readFileSync(logPath, 'utf8').trim())
     assert.equal(seen, explicitCfg)
   } finally {
     await instance.deactivate()
     rmSync(dir, { recursive: true, force: true })
   }
+})
+
+test('select_workspace uses one snapshot, returns to pin on null, and rejects drift on review and start', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'giraffe-target-'))
+  const wsA = join(dir, 'repo-a')
+  const wsB = join(dir, 'repo-b')
+  const pinnedCfg = join(dir, 'pinned.json')
+  mkdirSync(join(wsA, '.giraffe'), { recursive: true })
+  mkdirSync(join(wsB, '.giraffe'), { recursive: true })
+  writeFileSync(join(wsA, '.giraffe/config.yml'), 'repo: a\n')
+  writeFileSync(join(wsB, '.giraffe/config.yml'), 'repo: b\n')
+  writeFileSync(pinnedCfg, '{}')
+
+  const scriptPath = join(dir, 'stub.mjs')
+  const logPath = join(dir, 'calls.jsonl')
+  const reqId = randomUUID()
+  const fp = 'a'.repeat(64)
+  writeFileSync(scriptPath, `
+import { appendFileSync, readFileSync } from 'node:fs'
+const idx = process.argv.indexOf('--config')
+const cfg = idx >= 0 ? process.argv[idx + 1] : null
+const raw = readFileSync(0, 'utf8').trim()
+const query = raw ? JSON.parse(raw) : { action: 'observe' }
+appendFileSync(${JSON.stringify(logPath)}, JSON.stringify({ action: query.action, cfg }) + '\\n')
+if (query.action === 'review') {
+  process.stdout.write(JSON.stringify({ project: { github_repo: 'org/repo' }, ticket: { id: query.ticket.id }, request_id: ${JSON.stringify(reqId)}, fingerprint: ${JSON.stringify(fp)} }))
+} else if (query.action === 'start') {
+  process.stdout.write(JSON.stringify({ status: 'accepted', run_id: ${JSON.stringify(id)}, request_id: query.request_id }))
+} else {
+  process.stdout.write(JSON.stringify({ schema_version: 1, runs: [], skipped: 0 }))
+}
+`)
+
+  let listCalls = 0
+  let workspaces = [
+    { id: 'ws-a', kind: 'worktree', name: 'repo-a', path: wsA, branch: 'main', hostId: 'local' },
+    { id: 'ws-b', kind: 'worktree', name: 'repo-b', path: wsB, branch: 'feat', hostId: 'local' }
+  ]
+  const handlers = new Map()
+  const orca = {
+    settings: { get: async () => ({ giraffePath: scriptPath, rubyPath: process.execPath, configPath: pinnedCfg }) },
+    panels: { handle: (name, fn) => handlers.set(name, fn) },
+    host: {
+      call: async method => {
+        if (method === 'workspace.list') {
+          listCalls += 1
+          return { workspaces, truncated: false }
+        }
+        if (method === 'workspace.readContext') return { workspaceId: 'ws-a', displayName: 'repo-a', branch: 'main' }
+        return null
+      }
+    }
+  }
+  const lookup = async () => ({ id: 'ENG-1', title: 'Test' })
+  const dispose = worker.register(orca, lookup)
+  try {
+    const call = (name, input = {}) => handlers.get(name)(input, { signal: undefined })
+
+    // Pinned by default.
+    const pinnedObs = await call('runs.observe', {})
+    assert.equal(pinnedObs.pinned, true)
+    assert.equal(pinnedObs.target.kind, 'pinned')
+    assert.equal(pinnedObs.active_workspace, null)
+
+    // select_workspace resolves in a single workspace.list snapshot.
+    listCalls = 0
+    const selB = await call('runs.select_workspace', { workspace_id: 'ws-b' })
+    assert.equal(listCalls, 1)
+    assert.equal(selB.target.kind, 'selected')
+    assert.equal(selB.active_workspace.id, 'ws-b')
+    assert.notEqual(selB.target.key, pinnedObs.target.key)
+
+    // Review records target key for ws-b.
+    const rev = await call('runs.review', { issue: 'ENG-1', target: selB.target.key })
+    assert.equal(rev.target, selB.target.key)
+
+    // Null returns to pin.
+    listCalls = 0
+    const backToPin = await call('runs.select_workspace', { workspace_id: null })
+    assert.equal(listCalls, 1)
+    assert.equal(backToPin.target.kind, 'pinned')
+    assert.equal(backToPin.target.key, pinnedObs.target.key)
+    assert.equal(backToPin.active_workspace, null)
+
+    // Drift: starting or reviewing with the old ws-b target key after returning to pin is rejected without executing.
+    const beforeDrift = readFileSync(logPath, 'utf8').trim().split('\n').length
+    const driftedStart = await call('runs.start', { issue: 'ENG-1', request_id: reqId, fingerprint: fp, target: rev.target })
+    assert.equal(driftedStart.code, 'changed')
+    const driftedReview = await call('runs.review', { issue: 'ENG-1', target: rev.target })
+    assert.equal(driftedReview.code, 'changed')
+    const afterDrift = readFileSync(logPath, 'utf8').trim().split('\n').length
+    assert.equal(afterDrift, beforeDrift)
+
+    await call('runs.select_workspace', { workspace_id: 'ws-b' })
+    const configB = join(wsB, '.giraffe/config.yml')
+    writeFileSync(configB, '\n# Updated configuration\n', { flag: 'a' })
+    assert.equal((await call('runs.review', { issue: 'ENG-1', target: rev.target })).code, 'changed')
+    assert.equal((await call('runs.start', { issue: 'ENG-1', request_id: reqId, fingerprint: fp, target: rev.target })).code, 'changed')
+    assert.equal(readFileSync(logPath, 'utf8').trim().split('\n').length, afterDrift)
+    const updated = await call('runs.observe', {})
+    assert.notEqual(updated.target.key, rev.target)
+  } finally {
+    dispose()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('list failure and disappearing selection are distinct and never redirect silently', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'giraffe-disappear-'))
+  const wsA = join(dir, 'repo-a')
+  const wsB = join(dir, 'repo-b')
+  const pinnedCfg = join(dir, 'pinned.json')
+  mkdirSync(join(wsA, '.giraffe'), { recursive: true })
+  mkdirSync(join(wsB, '.giraffe'), { recursive: true })
+  writeFileSync(join(wsA, '.giraffe/config.yml'), 'repo: a\n')
+  writeFileSync(join(wsB, '.giraffe/config.yml'), 'repo: b\n')
+  writeFileSync(pinnedCfg, '{}')
+
+  const scriptPath = join(dir, 'stub.mjs')
+  const logPath = join(dir, 'calls.jsonl')
+  writeFileSync(scriptPath, `
+import { appendFileSync } from 'node:fs'
+const idx = process.argv.indexOf('--config')
+appendFileSync(${JSON.stringify(logPath)}, JSON.stringify(process.argv[idx + 1]) + '\\n')
+process.stdout.write(JSON.stringify({ schema_version: 1, runs: [], skipped: 0 }))
+`)
+
+  let failList = false
+  let workspaces = [
+    { id: 'ws-a', kind: 'worktree', name: 'repo-a', path: wsA, branch: 'main', hostId: 'local' },
+    { id: 'ws-b', kind: 'worktree', name: 'repo-b', path: wsB, branch: 'feat', hostId: 'local' }
+  ]
+  const handlers = new Map()
+  const orca = {
+    settings: { get: async () => ({ giraffePath: scriptPath, rubyPath: process.execPath, configPath: pinnedCfg }) },
+    panels: { handle: (name, fn) => handlers.set(name, fn) },
+    host: {
+      call: async method => {
+        if (method === 'workspace.list') {
+          if (failList) throw new Error('host unavailable')
+          return { workspaces, truncated: false }
+        }
+        if (method === 'workspace.readContext') return { workspaceId: 'ws-a', displayName: 'repo-a', branch: 'main' }
+        return null
+      }
+    }
+  }
+  const lookup = async () => ({ id: 'ENG-1', title: 'Test' })
+  const dispose = worker.register(orca, lookup)
+  try {
+    const call = (name, input = {}) => handlers.get(name)(input, { signal: undefined })
+
+    // Select ws-b.
+    const sel = await call('runs.select_workspace', { workspace_id: 'ws-b' })
+    assert.equal(sel.active_workspace.id, 'ws-b')
+
+    // List failure: distinct code, never redirects to pinned, preserves selection once host recovers.
+    failList = true
+    const listFailSelect = await call('runs.select_workspace', { workspace_id: 'ws-a' })
+    assert.equal(listFailSelect.code, 'workspace_list')
+    const listFailObs = await call('runs.observe', {})
+    assert.equal(listFailObs.code, 'workspace_list')
+    assert.equal(listFailObs.active_workspace, null)
+    const listFailRev = await call('runs.review', { issue: 'ENG-1', target: sel.target.key })
+    assert.equal(listFailRev.code, 'workspace_list')
+    const listFailStart = await call('runs.start', { issue: 'ENG-1', request_id: randomUUID(), fingerprint: 'a'.repeat(64), target: sel.target.key })
+    assert.equal(listFailStart.code, 'workspace_list')
+    // CLI was never executed against pinnedCfg.
+    assert.equal(existsSync(logPath), false)
+
+    // Recovery: ws-b is still selected.
+    failList = false
+    const recovered = await call('runs.observe', {})
+    assert.equal(recovered.active_workspace.id, 'ws-b')
+    assert.equal(recovered.target.kind, 'selected')
+    const calls = readFileSync(logPath, 'utf8').trim().split('\n').map(line => JSON.parse(line))
+    assert.deepEqual(calls, [join(wsB, '.giraffe/config.yml')])
+
+    // Disappearing selection: ws-b closes. Observe, review and start fail with 'workspace' and never redirect to pin.
+    const countBefore = readFileSync(logPath, 'utf8').trim().split('\n').length
+    workspaces = [workspaces[0]]
+    const goneObs1 = await call('runs.observe', {})
+    assert.equal(goneObs1.code, 'workspace')
+    assert.equal(goneObs1.active_workspace, null)
+    assert.deepEqual(goneObs1.workspaces.map(w => w.id), ['ws-a'])
+    // Repeated observe still does not silently redirect to pin.
+    const goneObs2 = await call('runs.observe', {})
+    assert.equal(goneObs2.code, 'workspace')
+    const goneRev = await call('runs.review', { issue: 'ENG-1', target: sel.target.key })
+    assert.equal(goneRev.code, 'workspace')
+    const goneStart = await call('runs.start', { issue: 'ENG-1', request_id: randomUUID(), fingerprint: 'a'.repeat(64), target: sel.target.key })
+    assert.equal(goneStart.code, 'workspace')
+    assert.equal(readFileSync(logPath, 'utf8').trim().split('\n').length, countBefore)
+
+    // Explicit null returns to pin cleanly.
+    const unpin = await call('runs.select_workspace', { workspace_id: null })
+    assert.equal(unpin.target.kind, 'pinned')
+    assert.equal(unpin.active_workspace, null)
+  } finally {
+    dispose()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('focusedWorkspace treats workspaceId as authoritative and rejects ambiguous name+branch matches', () => {
+  const local = [
+    { id: 'ws-1', name: 'app', branch: 'main' },
+    { id: 'ws-2', name: 'app', branch: 'main' },
+    { id: 'ws-3', name: 'unique', branch: 'feat' }
+  ]
+  // Exact workspaceId wins even when name+branch is duplicated.
+  assert.equal(worker.focusedWorkspace(local, { workspaceId: 'ws-2', displayName: 'app', branch: 'main' })?.id, 'ws-2')
+  // Unknown/remote/removed workspaceId focuses nothing (never falls back to displayName+branch).
+  assert.equal(worker.focusedWorkspace(local, { workspaceId: 'ws-remote', displayName: 'unique', branch: 'feat' }), null)
+  // Without workspaceId, a single exact name+branch match focuses that workspace.
+  assert.equal(worker.focusedWorkspace(local, { displayName: 'unique', branch: 'feat' })?.id, 'ws-3')
+  // Without workspaceId, ambiguous name+branch matches focus nothing.
+  assert.equal(worker.focusedWorkspace(local, { displayName: 'app', branch: 'main' }), null)
 })
 
 test('zero-config bundled engine executes observe with empty giraffePath and empty rubyPath', async () => {

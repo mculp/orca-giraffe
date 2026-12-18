@@ -1,10 +1,10 @@
-import { adoptPrId, copy, declared, duplicate, entry, isBuiltin, kinds, layout, locate, prerequisiteChanges, prune, saveSample, scopes, stages, tidy, uuid } from './studio-model.mjs'
+import { adoptPrId, continuationPreview, copy, declared, defaultPlacement, duplicate, entry, isBuiltin, isLossyReparent, kinds, layout, locate, prerequisiteChanges, prune, restoreStage, saveSample, scopes, stages, tidy, uuid } from './studio-model.mjs'
 import { drawStudio, wire } from './studio-view.mjs'
 import { annotate, optionsFrom, reuseFrom, settingsFrom, toolFrom } from './studio-fields.mjs'
 
 export class Studio {
-  constructor(root, { host, preview, library, id, repository, returnLabel, close }) {
-    Object.assign(this, { root, host, preview, library, id, repository, returnLabel, close })
+  constructor(root, { host, preview, library, id, repository, target, returnLabel, close }) {
+    Object.assign(this, { root, host, preview, library, id, repository, repositoryKey: target, returnLabel, close })
     root.onclick = event => {
       event.stopPropagation()
       const button = event.target.closest('button[data-action]')
@@ -32,7 +32,7 @@ export class Studio {
 
   async request(name, input = {}) {
     let reply
-    try { reply = await this.host.request('runs.' + name, input, { timeoutMs: 20000 }) }
+    try { reply = await this.host.request('runs.' + name, this.repositoryKey ? { ...input, target: this.repositoryKey } : input, { timeoutMs: 20000 }) }
     catch { throw new Error('Could not reach Giraffe. Check the library before saving again.') }
     if (reply?.error) throw Object.assign(new Error(reply.error), { code: reply.code, location: reply.location })
     return reply
@@ -157,11 +157,14 @@ export class Studio {
 
   get readOnly() { return this.draft?.id === adoptPrId }
 
-  writable() { return isBuiltin(this.draft) ? duplicate(this.draft) : copy(this.draft) }
+  writable() {
+    if (this.readOnly) throw new Error('Adopt PR is a built-in, plan-only workflow and cannot be edited.')
+    return isBuiltin(this.draft) ? duplicate(this.draft) : copy(this.draft)
+  }
 
   action(name, value) {
     this.error = null
-    if (this.readOnly && ['duplicate', 'extend', 'meta', 'insert', 'add', 'choose-kind', 'reset', 'reset-option', 'reuse', 'remove', 'flow', 'remove-stage', 'restore-stage', 'save'].includes(name)) return
+    if (this.readOnly && ['duplicate', 'extend', 'meta', 'insert', 'add', 'choose-kind', 'continue-done', 'reset', 'reset-option', 'reuse', 'remove', 'flow', 'remove-stage', 'restore-stage', 'save'].includes(name)) return
     switch (name) {
       case 'studio-back':
       case 'cancel-edit': return this.back()
@@ -182,6 +185,7 @@ export class Studio {
       }
       case 'blank': {
         this.selected = null
+        this.baseParent = 'default'
         this.editing = { ...duplicate(entry(this.library, 'default').template, true), name: 'My workflow', nodes: [], settings: {} }
         this.show('meta')
         this.root.querySelector('[name=name]')?.select()
@@ -191,16 +195,29 @@ export class Studio {
       case 'extend':
       case 'meta': {
         this.selected = null
+        this.baseParent = name === 'extend' ? this.draft.id : this.draft.parent
         this.editing = name === 'meta' ? this.writable() : duplicate(this.draft, name === 'extend')
         this.show('meta')
         this.root.querySelector('[name=name]')?.select()
         return
+      }
+      case 'continue-done': {
+        if (this.invalid) return this.errorMessage('Fix the problem shown above before continuing to Done.')
+        try {
+          const preview = continuationPreview(this.library, this.draft, this.plan)
+          if (!preview) return this.errorMessage('This workflow cannot continue to Done.')
+          if (!preview.ok) return this.errorMessage(preview.error)
+          return this.change(preview.draft, preview.added[0] || 'CI-WATCH')
+        } catch (error) {
+          return this.errorMessage(error.message)
+        }
       }
       case 'use': return this.exit(true)
       case 'save': return this.save()
       case 'recover': return this.recover()
       case 'insert':
       case 'add':
+        if (this.plan.nodes.length >= this.library.catalog.max_nodes) return this.errorMessage('This workflow has reached its node limit.')
         this.target = value || null
         return this.show('picker')
       case 'choose-kind': return this.add(value)
@@ -227,6 +244,7 @@ export class Studio {
         return this.show('core')
       }
       case 'remove': {
+        if (this.locked) return
         const next = this.writable()
         next.nodes = next.nodes.filter(n => n.id !== this.selected)
         next.nodes.forEach(n => { n.after = n.after.filter(id => id !== this.selected) })
@@ -241,9 +259,11 @@ export class Studio {
         return this.change(prune(next, value), value)
       }
       case 'restore-stage': {
-        const next = this.writable()
-        next.removed = (next.removed || []).filter(id => id !== value)
-        return this.change(tidy(next), value)
+        try {
+          return this.change(restoreStage(this.draft, value, this.library), value)
+        } catch (error) {
+          return this.errorMessage(error.message)
+        }
       }
     }
   }
@@ -264,8 +284,9 @@ export class Studio {
   }
 
   add(kind) {
+    const before = defaultPlacement(this.library.catalog, this.plan, kind, this.target)
+    if (!before) return
     const [label, , prompt] = kinds[kind]
-    const before = this.target || this.plan.finish
     const node = { id: 'w-' + uuid(), kind, name: label, before, after: [] }
     if (kind === 'check') node.check = this.library.catalog.checks[0]
     else if (kind === 'tool') Object.assign(node, { tool: this.library.catalog.tools[0].label, inputs: {}, name: this.library.catalog.tools[0].label })
@@ -301,11 +322,25 @@ export class Studio {
     const data = new FormData(input.form)
     this.error = null
     if (this.mode === 'meta') {
+      const previous = { scope: this.editing.scope, parent: this.editing.parent }
+      const lockedParent = this.baseParent && this.baseParent !== 'default' ? this.baseParent : null
       Object.assign(this.editing, Object.fromEntries(data))
       if (this.editing.project_mode) this.editing.finish = 'DONE'
       const { scope, parent, finish } = this.editing
-      const { template } = entry(this.library, parent)
-      if (parent === adoptPrId || (parent !== 'default' && scopes.indexOf(template.scope) >= scopes.indexOf(scope))) this.editing.parent = 'default'
+      const targetEntry = entry(this.library, parent)
+      if (lockedParent) {
+        const lockedEntry = entry(this.library, lockedParent)
+        const lockedName = lockedEntry?.template.name || lockedParent
+        if (isLossyReparent(this.library, lockedParent, parent)) {
+          this.editing.parent = previous.parent
+          this.error = 'Cannot change parent away from ' + lockedName + ' because it would drop inherited constraints. Open ' + lockedName + ' instead.'
+        } else if (lockedEntry && scopes.indexOf(lockedEntry.template.scope) >= scopes.indexOf(scope)) {
+          this.editing.scope = previous.scope
+          this.error = 'Scope must stay narrower than parent workflow ' + lockedName + '. Open ' + lockedName + ' instead.'
+        }
+      } else if (!targetEntry || parent === adoptPrId || (parent !== 'default' && scopes.indexOf(targetEntry.template.scope) >= scopes.indexOf(scope))) {
+        this.editing.parent = 'default'
+      }
       const limit = entry(this.library, this.editing.parent).plan.finish
       if (!stages(this.library.catalog, limit).includes(finish)) this.editing.finish = limit
     } else {
@@ -330,13 +365,19 @@ export class Studio {
   }
 
   apply(data) {
-    if (this.readOnly && this.mode !== 'meta') return
+    if (this.mode === 'meta' ? this.editing?.id === adoptPrId : this.readOnly) return
     if (this.mode === 'meta') {
       const updated = { ...this.editing, ...Object.fromEntries(data), name: data.get('name').trim() }
       if (!updated.name) return this.errorMessage('Enter a workflow name.')
+      const lockedParent = this.baseParent && this.baseParent !== 'default' ? this.baseParent : null
+      if (lockedParent && isLossyReparent(this.library, lockedParent, updated.parent)) {
+        const parentName = entry(this.library, lockedParent)?.template.name || lockedParent
+        return this.errorMessage('Cannot change parent away from ' + parentName + ' because it would drop inherited constraints. Open ' + parentName + ' instead.')
+      }
       const active = stages(this.library.catalog, updated.finish)
       if (Object.keys(updated.settings).some(id => !active.includes(id))) return this.errorMessage('Reset settings for later steps before changing the stopping point.')
-      return this.change(updated)
+      if (updated.removed) updated.removed = updated.removed.filter(id => active.includes(id))
+      return this.change(tidy(updated))
     }
     if (this.mode === 'flow') return this.applyFlow(data)
     const next = this.writable()
@@ -371,7 +412,7 @@ export class Studio {
   }
 
   async save() {
-    if (this.invalid) return
+    if (this.invalid || this.readOnly) return
     this.busy = true
     drawStudio(this)
     try {
