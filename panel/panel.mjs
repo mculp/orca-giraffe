@@ -133,6 +133,12 @@ function select(run) {
   window.scrollTo(0, 0)
 }
 
+function resetFormRun() {
+  const { form, browse } = state
+  select(null)
+  Object.assign(state, { form, browse })
+}
+
 // Moving between levels only asks the worker to observe another run. It never
 // calls launch, resume or reopen, so it cannot start or restart any child.
 function go(id, label, options = {}) {
@@ -267,7 +273,6 @@ async function refresh(id = currentId(), manual = false) {
       state.requested = id
       data = await request({ id })
     }
-    if (data.setup && !state.browse && !state.run && !(data.workspaces?.length > 0)) return preview()
     const prior = drifted ? null : previous
     const run = data.run ? mergeRun(prior, data.run) :
       state.browse && !drifted && data.runs?.some(r => r.run_id === previous?.run_id) ? previous : null
@@ -310,7 +315,7 @@ async function refresh(id = currentId(), manual = false) {
     if (sequence === epoch) {
       $('refresh').classList.remove('busy')
       const catchingUp = state.run?.next_cursor < state.run?.cursor
-      const delay = state.error || state.setup ? 15000 : catchingUp ? 100 : 4500
+      const delay = state.error ? 15000 : catchingUp ? 100 : 4500
       timer = setTimeout(() => refresh(), delay)
     }
   }
@@ -579,8 +584,7 @@ async function handleFormDrift(form, reply) {
     applyTarget(data)
     if (data.error) reply = data
     if (previousTarget !== state.targetKey) {
-      state.run = null
-      state.requested = null
+      resetFormRun()
     }
   } catch {
     if (!reply.error) reply = { error: 'Could not rescan workspaces.' }
@@ -622,7 +626,8 @@ async function switchRepository(value, { inForm = false } = {}) {
   const sequence = epoch
   currentForm.busy = true
   currentForm.error = null
-  Object.assign(state, { project: null, run: null, requested: null, rows: [], skipped: 0 })
+  resetFormRun()
+  Object.assign(state, { project: null, rows: [], skipped: 0 })
   draw()
   let switchError = null
   try {
