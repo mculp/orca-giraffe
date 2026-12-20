@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Prune stale <run_dir>/worktree checkouts of terminal Giraffe runs while keeping
 // run ledgers. Zero dependencies. Dry-run by default.
-import { lstatSync, readdirSync, readFileSync, realpathSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { lstatSync, readdirSync, readFileSync, realpathSync, rmSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -121,11 +122,12 @@ export function scanRuns(runsDirInput, { includeFailed = false } = {}) {
     try { rst = lstatSync(runDir) } catch { continue }
     if (rst.isSymbolicLink() || !rst.isDirectory()) continue
     if (!isFile(join(runDir, 'run.jsonl')) || !isFile(join(runDir, 'run.state.jsonl'))) continue
-    const entry = { run_id: name, status: null, time: rst.mtimeMs, runDir, worktree: null, state: 'skipped', reason: null }
+    const entry = { run_id: name, status: null, created_at: null, time: rst.mtimeMs, runDir, worktree: null, state: 'skipped', reason: null }
     runs.push(entry)
     const { record, reason } = readStatus(join(runDir, 'run.state.jsonl'))
     if (!record) { entry.reason = reason; continue }
     entry.status = record.status
+    if (typeof record.created_at === 'string') entry.created_at = record.created_at
     const created = typeof record.created_at === 'string' ? Date.parse(record.created_at) : NaN
     if (Number.isFinite(created)) entry.time = created
     if (!eligible.has(record.status)) { entry.reason = `status ${sanitizeText(record.status)} not eligible`; continue }
@@ -145,13 +147,139 @@ export function scanRuns(runsDirInput, { includeFailed = false } = {}) {
   return { runsDir: runsReal, runs }
 }
 
+const GIT_PREFIX = ['-c', 'core.hooksPath=/dev/null']
+
+function gitEnv() {
+  const env = { GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_TERMINAL_PROMPT: '0', LC_ALL: 'C' }
+  if (process.env.PATH) env.PATH = process.env.PATH
+  return env
+}
+
+function git(args, cwd) {
+  return execFileSync('git', [...GIT_PREFIX, ...args], { cwd, env: gitEnv(), encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 60000 })
+}
+
+function dirSize(path) {
+  let st
+  try { st = lstatSync(path) } catch { return 0 }
+  let total = st.size
+  if (st.isDirectory() && !st.isSymbolicLink()) {
+    let names = []
+    try { names = readdirSync(path) } catch { /* unreadable */ }
+    for (const n of names) total += dirSize(join(path, n))
+  }
+  return total
+}
+
+const hasGitEntry = worktree => { try { lstatSync(join(worktree, '.git')); return true } catch { return false } }
+
+function isDirty(worktree) {
+  if (!hasGitEntry(worktree)) return false
+  try { return git(['-C', worktree, 'status', '--porcelain'], worktree).trim() !== '' } catch { return true }
+}
+
+// Re-verify that worktree is a real directory located at <runs>/<run_id>/worktree.
+function pathStillSafe(runsDir, item) {
+  try {
+    const rs = lstatSync(runsDir)
+    if (rs.isSymbolicLink() || !rs.isDirectory()) return false
+    const runsReal = realpathSync(runsDir)
+    const ds = lstatSync(item.runDir)
+    if (ds.isSymbolicLink() || !ds.isDirectory()) return false
+    const runReal = realpathSync(item.runDir)
+    if (runReal !== join(runsReal, item.run_id)) return false
+    const ws = lstatSync(item.worktree)
+    if (ws.isSymbolicLink() || !ws.isDirectory()) return false
+    return realpathSync(item.worktree) === join(runReal, 'worktree') && item.worktree === join(runReal, 'worktree')
+  } catch { return false }
+}
+
+function mainRepoOf(worktree) {
+  if (!hasGitEntry(worktree)) return null
+  try {
+    if (!lstatSync(join(worktree, '.git')).isFile()) return null
+    const common = git(['-C', worktree, 'rev-parse', '--path-format=absolute', '--git-common-dir'], worktree).trim()
+    if (!common) return null
+    return basename(common) === '.git' ? dirname(common) : common
+  } catch { return null }
+}
+
+export function planPrune(options = {}) {
+  const opts = { ...parseArgs([]), ...options }
+  const { runsDir, runs } = scanRuns(resolveRunsDir(opts, opts.cwd || process.cwd()), { includeFailed: opts.includeFailed })
+  const items = runs.map(r => ({
+    run_id: r.run_id, status: r.status, created_at: r.created_at, action: r.state === 'candidate' ? 'candidate' : 'skipped',
+    reason: r.reason, bytes: 0, time: r.time, runDir: r.runDir, worktree: r.worktree
+  }))
+  const eligible = items.filter(i => i.action === 'candidate')
+    .sort((a, b) => b.time - a.time || (a.run_id < b.run_id ? -1 : a.run_id > b.run_id ? 1 : 0))
+  eligible.forEach((item, idx) => {
+    if (idx < opts.keepLatest) { item.action = 'kept'; item.reason = 'keep-latest'; return }
+    item.bytes = dirSize(item.worktree)
+    if (!opts.force && isDirty(item.worktree)) { item.action = 'skipped'; item.reason = 'uncommitted changes'; item.bytes = 0 }
+  })
+  items.sort((a, b) => (a.run_id < b.run_id ? -1 : a.run_id > b.run_id ? 1 : 0))
+  return { mode: opts.apply ? 'apply' : 'dry-run', runsDir, items }
+}
+
+export function applyPrune(plan, options = {}) {
+  const opts = { ...parseArgs([]), ...options }
+  const repos = new Set()
+  let removed = 0
+  if (opts.apply) {
+    for (const item of plan.items) {
+      if (item.action !== 'candidate') continue
+      if (!pathStillSafe(plan.runsDir, item)) { item.action = 'skipped'; item.reason = 'unsafe path'; item.bytes = 0; continue }
+      const repo = mainRepoOf(item.worktree)
+      if (repo) repos.add(repo)
+      let done = false
+      if (repo) {
+        try { git(['worktree', 'remove', ...(opts.force ? ['--force'] : []), item.worktree], repo); done = true } catch { /* fall back */ }
+      }
+      if (!done) {
+        if (!pathStillSafe(plan.runsDir, item)) { item.action = 'skipped'; item.reason = 'unsafe path'; item.bytes = 0; continue }
+        try { rmSync(item.worktree, { recursive: true, force: true }); done = true } catch { /* reported below */ }
+      }
+      if (done) { item.action = 'pruned'; removed++ } else { item.action = 'skipped'; item.reason = 'removal failed'; item.bytes = 0 }
+    }
+    if (removed > 0) {
+      for (const repo of repos) { try { git(['worktree', 'prune'], repo) } catch { /* best effort */ } }
+    }
+  }
+  return buildReport(plan)
+}
+
+export function buildReport(plan) {
+  const runs = plan.items.map(i => ({
+    run_id: sanitizeText(i.run_id), status: i.status === null ? null : sanitizeText(i.status), created_at: i.created_at === null ? null : sanitizeText(i.created_at),
+    action: i.action, reason: i.reason ? sanitizeText(i.reason) : null, bytes: i.bytes
+  }))
+  const sum = acts => plan.items.filter(i => acts.includes(i.action)).reduce((n, i) => n + i.bytes, 0)
+  return {
+    mode: plan.mode,
+    totals: {
+      considered: runs.length,
+      pruned_or_candidates: plan.items.filter(i => i.action === 'candidate' || i.action === 'pruned').length,
+      skipped: plan.items.filter(i => i.action === 'skipped').length,
+      reclaimable_bytes: sum(['candidate', 'pruned']),
+      reclaimed_bytes: sum(['pruned'])
+    },
+    runs
+  }
+}
+
+export function formatReport(report) {
+  const lines = report.runs.map(r => `${r.run_id}: ${r.action}${r.reason ? ` (${r.reason})` : ''}${r.status ? ` [${r.status}]` : ''} ${r.bytes} bytes`)
+  const t = report.totals
+  lines.push(`${report.mode}: considered ${t.considered}, ${t.pruned_or_candidates} ${report.mode === 'apply' ? 'pruned' : 'candidates'}, skipped ${t.skipped}, reclaimable ${t.reclaimable_bytes} bytes, reclaimed ${t.reclaimed_bytes} bytes`)
+  return lines.join('\n')
+}
+
 export function main(argv, out = process.stdout, err = process.stderr) {
   try {
     const opts = parseArgs(argv)
-    const { runs } = scanRuns(resolveRunsDir(opts), { includeFailed: opts.includeFailed })
-    const report = runs.map(r => ({ run_id: r.run_id, status: r.status, state: r.state, reason: r.reason }))
-    if (opts.json) out.write(`${JSON.stringify({ runs: report }, null, 2)}\n`)
-    else out.write(`${report.map(r => `${r.run_id}: ${r.state}${r.reason ? ` (${sanitizeText(r.reason)})` : ''}`).join('\n')}\n`)
+    const report = applyPrune(planPrune(opts), opts)
+    out.write(opts.json ? `${JSON.stringify(report, null, 2)}\n` : `${formatReport(report)}\n`)
     return 0
   } catch (e) {
     err.write(`${sanitizeText(e instanceof PruneError ? e.message.split('\n')[0] : e?.message)}\n`)
