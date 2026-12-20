@@ -265,3 +265,12 @@ test('--write works for project_mode templates, warns, and omits project_mode', 
   }
   rmSync(dir, { recursive: true })
 })
+
+test('warnings printed by the CLI have terminal control characters stripped', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'esy-'))
+  const store = writeStore(dir, lib(form({ parent: 'x\u001b[2Jevil' })))
+  const r = spawnSync('node', [SCRIPT, '--store', store], { encoding: 'utf8' })
+  assert.equal(r.status, 0)
+  assert.ok(!r.stderr.includes('\u001b'))
+  rmSync(dir, { recursive: true, force: true })
+})

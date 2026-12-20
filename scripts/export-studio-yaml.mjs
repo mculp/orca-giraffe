@@ -21,6 +21,7 @@ export class ExportError extends Error {}
 export function sanitizeText(text) {
   return String(text ?? '')
     .replace(/\/(?:Users|home|private|tmp|var|opt|Volumes)\/[^\s),;"']+/g, '<path>')
+    .replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, ' ')
     .replace(/\s+/g, ' ')
     .trim()
 }
@@ -192,7 +193,7 @@ export function exportStudioWorkflow(options = {}) {
     warnings.push(`Saved workflow "${chosen.id}" uses project mode "${chosen.form.project_mode}", which the exported YAML omits`)
   }
   if (chosen.form.parent) {
-    warnings.push(`Saved workflow "${chosen.id}" extends "${chosen.form.parent}", so the YAML holds only its own edits, not inherited parts`)
+    warnings.push(`Saved workflow "${chosen.id}" extends "${chosen.form.parent}", so the YAML holds only its own edits: inherited checks are omitted, and with --write its nodes may duplicate ones already in the repository workflow (Studio then rejects them as duplicate IDs). Review the result before keeping it`)
   }
   if (!write) return { yaml, id: chosen.id, written: false, warnings }
   const target = resolve(config)
