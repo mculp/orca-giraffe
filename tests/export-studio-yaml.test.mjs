@@ -239,14 +239,16 @@ test('print mode leaves an existing config byte-identical and errors carry no ho
   rmSync(dir, { recursive: true })
 })
 
-test('--write refuses child templates; project modes are rejected', () => {
+test('--write works for default-parent templates and ignores project_mode', () => {
   const dir = tmp()
   const config = join(dir, 'c.yml')
-  const store = writeStore(dir, lib(form()))
-  assert.throws(() => exportStudioWorkflow({ store, write: true, config }), /Refusing --write/)
-  assert.equal(existsSync(config), false)
-  assert.match(exportStudioWorkflow({ store }).yaml, /^workflow:/)
-  assert.throws(() => extractCanonicalPolicy(form({ project_mode: 'prototype' })), /project mode/)
-  assert.throws(() => extractCanonicalPolicy(form({ project_mode: 'stack' })), /project mode/)
+  const store = writeStore(dir, lib(form({ project_mode: 'prototype' })))
+  const res = exportStudioWorkflow({ store, write: true, config })
+  assert.equal(res.written, true)
+  const text = readFileSync(config, 'utf8')
+  assert.match(text, /^workflow:/m)
+  assert.ok(!text.includes('project_mode'))
+  assert.equal(exportStudioWorkflow({ store, write: true, config }).written, true)
+  assert.equal(readFileSync(config, 'utf8'), text)
   rmSync(dir, { recursive: true })
 })
