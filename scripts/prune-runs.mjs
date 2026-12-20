@@ -78,11 +78,12 @@ function configRunsDir(configPath) {
     try { data = JSON.parse(text) } catch { fail('Config file is not valid JSON') }
     if (data && typeof data.runs_dir === 'string') value = data.runs_dir
   } else {
-    const m = text.match(/^(["']?)runs_dir\1[ \t]*:[ \t]*(.*)$/m)
+    const body = text.split('\n').filter(l => !/^\s*#/.test(l)).join('\n')
+    const m = body.match(/^(["']?)runs_dir\1[ \t]*:[ \t]*(.*)$/m)
     if (m) {
       value = unquote(m[2])
       if (!value || /^[|>&*{[!]/.test(value)) fail('Unsupported runs_dir syntax in config; use --runs-dir')
-    } else if (text.includes('runs_dir')) {
+    } else if (body.replace(/\s+#.*$/gm, '').includes('runs_dir')) {
       fail('Unsupported runs_dir syntax in config; use --runs-dir')
     }
   }
