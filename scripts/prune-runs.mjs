@@ -157,7 +157,7 @@ export function scanRuns(runsDirInput, { includeFailed = false } = {}) {
 const GIT_PREFIX = ['-c', 'core.hooksPath=/dev/null']
 
 function gitEnv() {
-  const env = { GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_TERMINAL_PROMPT: '0', LC_ALL: 'C' }
+  const env = { GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '0', LC_ALL: 'C' }
   if (process.env.PATH) env.PATH = process.env.PATH
   return env
 }

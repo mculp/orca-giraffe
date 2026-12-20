@@ -427,3 +427,27 @@ test('untracked files are protected even when status.showUntrackedFiles=no', { s
   r = run(runs, ['--apply', '--force'])
   assert.equal(byId(r).hidden.action, 'pruned')
 })
+
+test('dry run does not write git metadata (index stays byte-identical)', { skip: GIT_SKIP }, () => {
+  const { runs, repo, add } = gitFixture()
+  const d = add('d1', 'delivered')
+  const wt = join(d, 'worktree')
+  // Make cached stat info stale so a locking `git status` would refresh and rewrite the index.
+  const later = new Date(Date.now() + 5000)
+  utimesSync(join(wt, 'f.txt'), later, later)
+  const gitdir = join(repo, '.git', 'worktrees')
+  const meta = () => {
+    const out = {}
+    for (const n of readdirSync(gitdir)) {
+      for (const f of readdirSync(join(gitdir, n)).sort()) {
+        const p = join(gitdir, n, f)
+        out[`${n}/${f}`] = lstatSync(p).isFile() ? readFileSync(p).toString('hex') : 'dir'
+      }
+    }
+    return out
+  }
+  const before = meta()
+  const r = run(runs, [])
+  assert.equal(byId(r).d1.action, 'candidate')
+  assert.deepEqual(meta(), before)
+})
