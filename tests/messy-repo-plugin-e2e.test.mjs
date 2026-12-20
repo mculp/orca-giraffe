@@ -372,7 +372,7 @@ test('Scenario 1 (unmocked messy-repo plugin E2E): monorepo subdir apps/billing 
       assert.ok(wtMeta?.artifact_id, 'worktree_manifest artifact recorded')
       const wtArt = await send('artifact', { id: started.run_id, artifact_id: wtMeta.artifact_id })
       assert.equal(wtArt.family, 'worktree_manifest')
-      assert.match(wtArt.content.branch, /^codex\/giraffe-/)
+      assert.match(wtArt.content.branch, /^giraffe\//)
       assert.match(wtArt.content.base_sha, /^[0-9a-f]{40}$/)
 
       const verifyMeta = allArtifacts.find(a => a.family === 'verification' && a.status === 'current')

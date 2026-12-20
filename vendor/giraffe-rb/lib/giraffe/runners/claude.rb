@@ -4,6 +4,7 @@ require "json"
 require "rubygems/version"
 require_relative "../command"
 require_relative "../model_usage"
+require_relative "../sandbox/cache_env"
 require_relative "../sandbox/ruby_paths"
 require_relative "claude_argv"
 require_relative "claude_failure"
@@ -17,6 +18,8 @@ module Giraffe
       # The sandbox cannot keep a command from the keychain, where a system git configuration's credential helper finds
       # a GitHub login. So git is given no credential helper, and never prompts for one.
       NO_GIT_CREDENTIALS = {"GIT_TERMINAL_PROMPT" => "0", "GIT_CONFIG_COUNT" => "1", "GIT_CONFIG_KEY_0" => "credential.helper", "GIT_CONFIG_VALUE_0" => ""}.freeze
+      # A sandboxed shell cannot read a global hooks directory under the hidden home, so git is given none, after the credential helper.
+      NO_GIT_HOOKS = {"GIT_CONFIG_KEY_1" => "core.hooksPath", "GIT_CONFIG_VALUE_1" => "/dev/null"}.freeze
       # Safe project/toolchain/proxy variables a shell call may inherit; never controller, GitHub, Linear, or Temper credentials.
       SHELL_ENV = [*Command::PROJECT_ENV,
                    "RBENV_ROOT", "RBENV_VERSION", "ASDF_DIR", "ASDF_DATA_DIR",
@@ -67,7 +70,14 @@ module Giraffe
       def apply_shell_env!(env, profile:, cwd:)
         env["CLAUDE_CODE_SUBPROCESS_ENV_SCRUB"] = "1"
         env.merge!(NO_GIT_CREDENTIALS) if profile.unrestricted_shell?
+        apply_sandbox_env!(env) if profile.sandboxed?
         env.replace(Sandbox::RubyPaths.new(cwd: cwd, env: ENV).env_with_target_path(env))
+      end
+
+      # Hooks are disabled and user caches move to a writable temporary directory, replacing inherited home-folder values.
+      def apply_sandbox_env!(env)
+        env.merge!(NO_GIT_HOOKS, "GIT_CONFIG_COUNT" => "2")
+        env.merge!(Sandbox::CacheEnv.new.defaults)
       end
 
       def inherited(profile) = profile.shell? ? SHELL_ENV : Command::BASE_ENV

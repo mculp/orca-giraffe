@@ -19,11 +19,12 @@ module Giraffe
 
     attr_reader :checkouts
 
-    def post_initialize(checkout_hooks: nil)
-      @checkouts = Checkouts.new(git: self, command: command, checkout_hooks: checkout_hooks)
+    def post_initialize(checkout_hooks: nil, on_proof_checkout: nil)
+      @checkouts = Checkouts.new(git: self, command: command, checkout_hooks: checkout_hooks, on_proof_checkout: on_proof_checkout)
     end
   end
 end
 
 require_relative "git/checkouts"
+require_relative "git/config_entries"
 require_relative "git/writer_state"

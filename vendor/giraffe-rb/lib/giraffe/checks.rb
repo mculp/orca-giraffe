@@ -1,11 +1,13 @@
 # frozen_string_literal: true
 
 require "json"
+require "tmpdir"
 require_relative "command"
 require_relative "checks/excerpt"
 require_relative "checks/sandi_status"
 require_relative "checks/test_summary"
 require_relative "checks/tool_outputs"
+require_relative "sandbox/cache_env"
 require_relative "sandbox/ruby_paths"
 require_relative "sandbox/seatbelt"
 
@@ -79,7 +81,8 @@ module Giraffe
     end
 
     def project_env(cwd)
-      base = ENV.slice(*Command::PROJECT_ENV).merge(config.fetch("check_env", {})).merge("CI" => "1")
+      overrides = config.fetch("check_env", {})
+      base = ENV.slice(*Command::PROJECT_ENV).merge(Sandbox::CacheEnv.new.defaults).merge(overrides).merge("CI" => "1")
       Sandbox::RubyPaths.new(cwd: cwd, env: ENV).env_with_target_path(base)
     end
 

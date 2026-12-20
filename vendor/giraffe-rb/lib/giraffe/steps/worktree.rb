@@ -11,15 +11,26 @@ module Giraffe
         manifest = create_worktree(context)
         extras = hydrate_worktree(context)
         context.checkpoint("base_sha", value: manifest["base_sha"])
-        context.put("worktree_manifest", content: manifest.slice("branch", "base_sha").merge(extras))
+        context.put("worktree_manifest", content: manifest_content(context, manifest: manifest, extras: extras))
         context.finish
       end
 
       private
 
+      def manifest_content(context, manifest:, extras:)
+        subdir = context.run.config["repo_subdir"]
+        base = manifest.slice("branch", "base_sha")
+        base = base.merge("repo_subdir" => subdir) if subdir && !subdir.empty?
+        base.merge(extras)
+      end
+
       def create_worktree(context)
         run = context.run
-        context.git.worktree(repo: Config::RepoLocation.git_root(run.config), path: context.worktree, branch: "codex/giraffe-#{run.id}", base: run.config["base"])
+        context.git.worktree(repo: Config::RepoLocation.git_root(run.config), path: context.worktree, branch: branch_for(run), base: run.config["base"])
+      end
+
+      def branch_for(run)
+        BranchName.resolve(run.id, prefix: run.config["branch_prefix"], ticket_branch: run.state.dig("ticket", "branchName"))
       end
 
       def hydrate_worktree(context)

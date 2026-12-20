@@ -16,6 +16,7 @@ require_relative "harness_recovery"
 require_relative "attempt_provenance"
 require_relative "steps"
 require_relative "workflows/schedule"
+require_relative "worktree/hydrator"
 
 module Giraffe
   # The graph owns transitions from intake through delivery. The harness executes each admitted step.
@@ -27,7 +28,7 @@ module Giraffe
     def initialize(run, runner: nil, **given)
       @run, @current_run, @runner, @custom_guard = run, run, runner, given[:run_guard]
       @command = Command.new(cancelled: -> { run.cancel_requested? })
-      @git = Git.new(command: command, checkout_hooks: run.config["checkout_hooks"])
+      @git = Git.new(command: command, checkout_hooks: run.config["checkout_hooks"], on_proof_checkout: Worktree::Hydrator.for_proof(config: run.config, command: command))
       @checks, @github, @feedback, @review_app = adapters(given)
       run.adapters = {pr_ci_adapter: github, feedback_adapter: feedback}
     end
@@ -62,7 +63,7 @@ module Giraffe
 
     def prepare_services
       @run_guard = custom_guard.nil? ? RunGuard.new(current_run) : custom_guard
-      @model = Model.new(current_run, runner: runner || Runners.for(current_run, command: command), git: git)
+      @model = Model.new(current_run, runner: runner || Runners.for(current_run, command: command), git: git, guard: run_guard)
       @services = Services.new(git: git, checks: checks, github: github, model: model, feedback: feedback, review_app: review_app)
       @schedule = Workflows::Schedule.new(run: current_run, services: services)
     end
@@ -76,7 +77,7 @@ module Giraffe
       begin_run
       run_workflow
     rescue StandardError => error
-      error.is_a?(Parked) ? run_guard&.record_elapsed! : record_stop(error)
+      record_stop(error) unless error.is_a?(Parked)
     end
 
     def record_stop(error)

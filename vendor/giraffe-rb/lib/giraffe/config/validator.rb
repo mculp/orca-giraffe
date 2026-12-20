@@ -6,6 +6,7 @@ require_relative "../backends"
 require_relative "../errors"
 require_relative "../post_publication_config"
 require_relative "../workflows/settings"
+require_relative "branch_prefix"
 require_relative "check_commands"
 require_relative "client_parity"
 require_relative "repo_location"
@@ -20,7 +21,7 @@ module Giraffe
       POSITIVE_NUMBERS = %w[check_timeout call_timeout call_budget_usd run_budget_usd].freeze
       POSITIVE_INTS = %w[max_turns max_fix_rounds].freeze
       PROJECT_LIMITS = %w[max_active_milestones max_active_issues per_milestone_cap].freeze
-      BOOLEANS = %w[dry_run sandbox_checks].freeze
+      BOOLEANS = %w[dry_run sandbox_checks pr_draft].freeze
 
       def self.validate!(data:, resolved:, omitted: []) = new(data: data, resolved: resolved, omitted: omitted).validate!
 
@@ -64,9 +65,7 @@ module Giraffe
         raise Error, "store must be local or mirrored" unless %w[local mirrored].include?(data["store"])
       end
 
-      def validate_backend_keys!(backend)
-        backend == "sqlite" ? validate_sqlite_keys! : validate_temper_keys!(backend)
-      end
+      def validate_backend_keys!(backend) = backend == "sqlite" ? validate_sqlite_keys! : validate_temper_keys!(backend)
 
       def validate_sqlite_keys!
         raise Error, "context is not read by the sqlite backend" if data.key?("context")
@@ -84,6 +83,7 @@ module Giraffe
 
       def validate_commands!
         validate_refs!
+        BranchPrefix.validate!(data)
         CheckCommands.validate!(data)
         validate_spec_command!(data["spec_command"]) unless resolved || (omitted.include?("spec_command") && data["spec_command"] == [])
         raise Error, "at least one executable check is required" if data["checks"].empty? && !omitted.include?("checks")
