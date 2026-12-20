@@ -3,7 +3,10 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, mkdirSync, writeFileSync, symlinkSync, rmSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
+import { homedir } from 'node:os'
+import { readdirSync, lstatSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
 import { existsSync, readFileSync, utimesSync } from 'node:fs'
 import { planPrune, applyPrune, parseArgs, scanRuns, main, resolveRunsDir, sanitizeText, PruneError } from '../scripts/prune-runs.mjs'
 
@@ -95,6 +98,7 @@ test('main reports without leaking paths and sanitizeText strips them', () => {
   rmSync(root, { recursive: true, force: true })
 })
 
+const GIT_SKIP = spawnSync('git', ['--version'], { stdio: 'ignore' }).status === 0 ? false : 'git is not available'
 const G = ['-c', 'core.hooksPath=/dev/null', '-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false']
 const gitEnv = { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' }
 const git = (cwd, ...a) => execFileSync('git', [...G, ...a], { cwd, env: gitEnv, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
@@ -122,7 +126,7 @@ const run = (runs, args) => {
 }
 const byId = r => Object.fromEntries(r.json.runs.map(x => [x.run_id, x]))
 
-test('dry run reports candidates and changes nothing; output is deterministic', () => {
+test('dry run reports candidates and changes nothing; output is deterministic', { skip: GIT_SKIP }, () => {
   const { runs, add } = gitFixture()
   add('d1', 'delivered'); add('c1', 'cancelled')
   const a = run(runs, [])
@@ -138,7 +142,7 @@ test('dry run reports candidates and changes nothing; output is deterministic', 
   assert.ok(!a.out.includes(runs))
 })
 
-test('apply removes terminal worktrees via git, keeps ledgers, skips others', () => {
+test('apply removes terminal worktrees via git, keeps ledgers, skips others', { skip: GIT_SKIP }, () => {
   const { runs, repo, add } = gitFixture()
   add('d1', 'delivered'); add('c1', 'cancelled'); add('f1', 'failed')
   for (const s of ['running', 'paused', 'waiting_for_answers', 'waiting_for_approval', 'weird']) add(`s-${s}`, s)
@@ -166,7 +170,7 @@ test('apply removes terminal worktrees via git, keeps ledgers, skips others', ()
   assert.equal(r.json.totals.reclaimed_bytes, r.json.totals.reclaimable_bytes)
 })
 
-test('include-failed and force', () => {
+test('include-failed and force', { skip: GIT_SKIP }, () => {
   const { runs, add } = gitFixture()
   add('f1', 'failed'); add('dirty', 'delivered')
   writeFileSync(join(runs, 'dirty', 'worktree', 'new.txt'), 'x\n')
@@ -177,7 +181,7 @@ test('include-failed and force', () => {
   assert.ok(existsSync(join(runs, 'dirty', 'run.jsonl')))
 })
 
-test('keep-latest preserves newest, ordering falls back to mtime', () => {
+test('keep-latest preserves newest, ordering falls back to mtime', { skip: GIT_SKIP }, () => {
   const { runs, add } = gitFixture()
   add('a', 'delivered', { created_at: '2024-01-01T00:00:00Z' })
   add('b', 'delivered', { created_at: '2024-03-01T00:00:00Z' })
@@ -224,4 +228,160 @@ test('apply re-verifies path: worktree swapped for symlink after planning is ref
   const report = applyPrune(plan, { apply: true })
   assert.equal(report.runs[0].action, 'skipped')
   assert.ok(existsSync(join(outside, 'keep.txt')))
+})
+
+const SCRIPT = fileURLToPath(new URL('../scripts/prune-runs.mjs', import.meta.url))
+
+function snapshot(dir, rel = '') {
+  const out = {}
+  for (const n of readdirSync(join(dir, rel)).sort()) {
+    const r = rel ? `${rel}/${n}` : n
+    const s = lstatSync(join(dir, r))
+    if (s.isDirectory()) { out[r + '/'] = ''; Object.assign(out, snapshot(dir, r)) }
+    else out[r] = s.isSymbolicLink() ? 'link' : readFileSync(join(dir, r), 'utf8')
+  }
+  return out
+}
+function richFixture() {
+  const f = gitFixture()
+  const mk = (id, status, extra) => {
+    const d = f.add(id, status, extra)
+    writeFileSync(join(d, 'worktree', 'big.bin'), 'x'.repeat(200000))
+    git(join(d, 'worktree'), 'add', 'big.bin')
+    git(join(d, 'worktree'), 'commit', '-q', '-m', 'big')
+    mkdirSync(join(d, 'run.artifacts'))
+    writeFileSync(join(d, 'run.artifacts', 'a.txt'), `art-${id}`)
+    writeFileSync(join(d, 'run.artifacts.jsonl'), `{"id":"${id}"}\n`)
+    mkdirSync(join(d, '.workflows'))
+    writeFileSync(join(d, '.workflows', 'w.json'), '{}')
+    return d
+  }
+  return { ...f, mk }
+}
+const nonWorktree = snap => Object.fromEntries(Object.entries(snap).filter(([k]) => !/(^|\/)worktree(\/|$)/.test(k)))
+
+test('dry run leaves the whole tree identical and lists bytes', { skip: GIT_SKIP }, () => {
+  const { runs, mk } = richFixture()
+  mk('d1', 'delivered'); mk('c1', 'cancelled')
+  const before = snapshot(runs)
+  const r = run(runs, [])
+  assert.deepEqual(snapshot(runs), before)
+  assert.ok(byId(r).d1.bytes >= 200000 && byId(r).c1.bytes >= 200000)
+  assert.equal(byId(r).d1.action, 'candidate')
+})
+
+test('apply keeps every non-worktree file byte-identical and git worktree list is clean', { skip: GIT_SKIP }, () => {
+  const { runs, repo, mk, add } = richFixture()
+  mk('d1', 'delivered'); mk('c1', 'cancelled'); mk('r1', 'running'); mk('f1', 'failed')
+  const nostate = mk('nostate', 'delivered'); rmSync(join(nostate, 'run.state.jsonl'))
+  const corrupt = mk('corrupt', 'delivered'); writeFileSync(join(corrupt, 'run.state.jsonl'), st('delivered') + 'garbage{\n')
+  const before = nonWorktree(snapshot(runs))
+  const r = run(runs, ['--apply'])
+  assert.deepEqual(nonWorktree(snapshot(runs)), before)
+  const list = git(repo, 'worktree', 'list', '--porcelain')
+  assert.ok(!list.includes('/d1/worktree') && !list.includes('/c1/worktree'))
+  assert.ok(list.includes('/r1/worktree') && list.includes('/f1/worktree'))
+  assert.ok(!/prunable/.test(list))
+  assert.equal(byId(r).d1.action, 'pruned')
+  for (const id of ['r1', 'f1', 'corrupt']) assert.ok(existsSync(join(runs, id, 'worktree', 'big.bin')), id)
+  assert.ok(existsSync(join(nostate, 'worktree')))
+  assert.ok(!(byId(r).nostate && byId(r).nostate.action === 'pruned'))
+})
+
+test('force removes modified tracked and untracked worktrees; without force they stay', { skip: GIT_SKIP }, () => {
+  const { runs, mk } = richFixture()
+  mk('mod', 'delivered'); mk('unt', 'delivered')
+  writeFileSync(join(runs, 'mod', 'worktree', 'f.txt'), 'edited\n')
+  writeFileSync(join(runs, 'unt', 'worktree', 'n.txt'), 'n\n')
+  let r = run(runs, ['--apply'])
+  assert.equal(byId(r).mod.action, 'skipped'); assert.equal(byId(r).unt.action, 'skipped')
+  assert.ok(byId(r).mod.reason && byId(r).unt.reason)
+  r = run(runs, ['--apply', '--force'])
+  assert.equal(byId(r).mod.action, 'pruned'); assert.equal(byId(r).unt.action, 'pruned')
+  assert.ok(!existsSync(join(runs, 'mod', 'worktree')) && !existsSync(join(runs, 'unt', 'worktree')))
+})
+
+test('symlinked worktree, run dir and runs dir are refused; outside files intact', () => {
+  const { root, runs } = fixture()
+  const outside = join(root, 'outside')
+  mkdirSync(outside)
+  writeFileSync(join(outside, 'keep.txt'), 'k')
+  const a = addRun(runs, 'a', st('delivered'), { worktree: false })
+  symlinkSync(outside, join(a, 'worktree'))
+  const realRun = addRun(outside, 'victim', st('delivered'))
+  writeFileSync(join(realRun, 'worktree', 'v.txt'), 'v')
+  symlinkSync(realRun, join(runs, 'linkedrun'))
+  const before = snapshot(outside)
+  let r = run(runs, ['--apply', '--force'])
+  assert.equal(byId(r).a.action, 'skipped')
+  assert.equal(byId(r).linkedrun, undefined)
+  assert.deepEqual(snapshot(outside), before)
+  const linkRuns = join(root, 'linkruns')
+  symlinkSync(runs, linkRuns)
+  r = run(linkRuns, ['--apply'])
+  assert.equal(r.code, 1)
+  assert.ok(existsSync(join(runs, 'a')) && existsSync(join(realRun, 'worktree', 'v.txt')))
+  assert.ok(!r.err.includes(root))
+})
+
+test('json output has documented keys and no temp or home paths in any stream', () => {
+  const { root, runs } = fixture()
+  addRun(runs, 'a', st('delivered'))
+  const spawn = args => spawnSync(process.execPath, [SCRIPT, ...args], { encoding: 'utf8' })
+  const one = spawn(['--runs-dir', runs, '--json'])
+  const two = spawn(['--runs-dir', runs, '--json'])
+  assert.equal(one.stdout, two.stdout)
+  const j = JSON.parse(one.stdout)
+  assert.deepEqual(Object.keys(j.totals), ['considered', 'pruned_or_candidates', 'skipped', 'reclaimable_bytes', 'reclaimed_bytes'])
+  assert.deepEqual(Object.keys(j.runs[0]), ['run_id', 'status', 'created_at', 'action', 'reason', 'bytes'])
+  const bad = [spawn(['--runs-dir', join(root, 'nope')]), spawn(['--keep-latest', '-1']), spawn(['--bogus']), spawn(['--runs-dir'])]
+  for (const p of [one, two, ...bad]) {
+    for (const text of [p.stdout, p.stderr]) {
+      assert.ok(!text.includes(root), 'no temp path')
+      assert.ok(!text.includes(homedir()), 'no home path')
+    }
+  }
+  for (const p of bad) assert.equal(p.status, 1)
+})
+
+test('parseArgs rejects non-integer and missing values', () => {
+  for (const bad of [['--keep-latest', 'abc'], ['--keep-latest', '2.0'], ['--keep-latest', ''], ['--config'], ['--runs-dir', '--json']]) {
+    assert.throws(() => parseArgs(bad), PruneError, bad.join(' '))
+  }
+})
+
+test('runs-dir discovery from JSON and YAML config drives the CLI', () => {
+  const { root } = fixture()
+  const custom = join(root, 'custom-runs')
+  mkdirSync(custom)
+  addRun(custom, 'a', st('delivered'))
+  writeFileSync(join(root, 'c.json'), JSON.stringify({ runs_dir: custom }))
+  writeFileSync(join(root, 'c.yml'), `name: x\nruns_dir: ${custom}\n`)
+  for (const cfg of ['c.json', 'c.yml']) {
+    const o = { s: '', write(x) { this.s += x } }
+    assert.equal(main(['--config', join(root, cfg), '--json'], o, o), 0)
+    assert.equal(JSON.parse(o.s).runs[0].run_id, 'a')
+  }
+})
+
+test('unregistered git worktree directory falls back to removal', { skip: GIT_SKIP }, () => {
+  const { runs, repo, add } = gitFixture()
+  const d = add('gone', 'delivered')
+  git(repo, 'worktree', 'prune')
+  // make the registration stale by removing admin data, leaving a .git file pointing nowhere
+  const adminDir = readFileSync(join(d, 'worktree', '.git'), 'utf8').trim().replace('gitdir: ', '')
+  rmSync(adminDir, { recursive: true, force: true })
+  const r = run(runs, ['--apply', '--force'])
+  assert.equal(byId(r).gone.action, 'pruned')
+  assert.ok(!existsSync(join(d, 'worktree')))
+  assert.ok(existsSync(join(d, 'run.jsonl')))
+})
+
+test('git worktree prune leaves no stale entries after apply', { skip: GIT_SKIP }, () => {
+  const { runs, repo, add } = gitFixture()
+  add('a', 'delivered'); add('b', 'delivered')
+  run(runs, ['--apply'])
+  const list = git(repo, 'worktree', 'list', '--porcelain')
+  assert.ok(!/prunable/.test(list))
+  assert.equal(list.split('\n').filter(l => l.startsWith('worktree ')).length, 1)
 })
