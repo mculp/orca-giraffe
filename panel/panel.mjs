@@ -10,7 +10,12 @@ import { analyzePreview, arrival, jumpPath, leaveLevel, levelStore, rootTrail, t
 
 const $ = id => document.getElementById(id)
 const host = window.orca?.plugin
-const state = { rows: [], workspaces: [], activeWorkspace: null, preview: false, browse: false, tab: 'Workflow', trail: [], pending: null, expandedQuestions: {} }
+const state = {
+  rows: [], workspaces: [], activeWorkspace: null,
+  unconfiguredWorkspace: null, unconfiguredWorkspaces: [],
+  initPreview: null, initLoading: false, initBusy: false, initError: null, initUnsupported: false,
+  preview: false, browse: false, tab: 'Workflow', trail: [], pending: null, expandedQuestions: {}
+}
 let store
 try { store = levelStore(localStorage) } catch { store = levelStore({ getItem() { return null }, setItem() {} }) }
 let saveTimer
@@ -172,8 +177,88 @@ function jump(index) {
   go(descent[descent.length - 1], '', { trail, node, arrival: item.reason })
 }
 
+function clearInitState() {
+  Object.assign(state, {
+    unconfiguredWorkspace: null, unconfiguredWorkspaces: [],
+    initPreview: null, initLoading: false, initBusy: false, initError: null, initUnsupported: false
+  })
+}
+
+async function loadInitPreview(workspaceId) {
+  if (!host || state.preview || !state.setup || state.initBusy) return
+  state.initLoading = true
+  state.initError = null
+  draw()
+  let reply
+  try {
+    reply = await host.request('runs.init_preview', workspaceId ? { workspace_id: workspaceId } : {}, { timeoutMs: 15000 })
+  } catch {
+    reply = { error: 'Could not inspect this repository.' }
+  }
+  if (state.preview || !state.setup || (workspaceId && state.unconfiguredWorkspace?.id !== workspaceId)) return
+  state.initLoading = false
+  if (reply?.unsupported || reply?.code === 'init_unsupported') {
+    state.initUnsupported = true
+    state.initPreview = null
+    state.initError = null
+  } else if (reply?.error) {
+    state.initError = cleanErrorText(reply.error)
+    state.initPreview = null
+  } else if (reply?.ok) {
+    state.initPreview = reply
+    state.initUnsupported = false
+    state.initError = null
+  }
+  draw()
+}
+
+async function runInitWrite(workspaceId) {
+  if (!host || state.preview || state.initBusy) return
+  reset()
+  state.initBusy = true
+  state.initError = null
+  draw()
+  let reply
+  try {
+    reply = await host.request('runs.init_write', { workspace_id: workspaceId, force: false }, { timeoutMs: 65000 })
+  } catch {
+    reply = { error: 'Could not write .giraffe/config.yml.' }
+  }
+  state.initBusy = false
+  if (reply?.unsupported || reply?.code === 'init_unsupported') {
+    state.initUnsupported = true
+    state.initPreview = null
+    state.initError = null
+    draw()
+    return
+  }
+  if (!reply || reply.error || !reply.written) {
+    state.initError = cleanErrorText(reply?.error || 'Could not initialize .giraffe/config.yml.')
+    draw()
+    return
+  }
+  clearInitState()
+  state.setup = false
+  state.error = null
+  state.errorCode = null
+  state.errorChecks = null
+  state.workspaces = reply.workspaces || []
+  state.activeWorkspace = reply.active_workspace || null
+  if (reply.observe && !reply.observe.error) {
+    state.rows = reply.observe.runs || []
+    state.skipped = reply.observe.skipped || 0
+    state.project = reply.observe.project || null
+    state.browse = false
+    if (!state.rows.length && state.project) return show(newRun(state), false)
+  }
+  state.browse = false
+  draw()
+  void refresh(null, true)
+}
+
 function preview() {
   reset()
+  clearInitState()
   state.samples ||= sampleLibrary()
   Object.assign(state, { preview: true, setup: false, rows: samples, skipped: 0 })
   state.query = ''
@@ -218,6 +303,30 @@ async function refresh(id = currentId(), manual = false) {
       state.requested = id
       data = await request({ id })
     }
+    if (data.setup && data.unconfigured_workspace) {
+      const candidates = Array.isArray(data.unconfigured_workspaces) && data.unconfigured_workspaces.length
+        ? data.unconfigured_workspaces : [data.unconfigured_workspace]
+      const current = (state.unconfiguredWorkspace && candidates.find(w => w.id === state.unconfiguredWorkspace.id))
+        || data.unconfigured_workspace
+      const targetChanged = state.unconfiguredWorkspace?.id !== current.id
+      Object.assign(state, {
+        rows: [], setup: true, browse: true, skipped: 0, project: null,
+        workspaces: [], activeWorkspace: null,
+        unconfiguredWorkspace: current, unconfiguredWorkspaces: candidates,
+        error: null, errorCode: null, errorChecks: null, run: null
+      })
+      if (targetChanged) {
+        state.initPreview = null
+        state.initError = null
+        state.initUnsupported = false
+      }
+      draw()
+      if (!state.initUnsupported && !state.initLoading && (!state.initPreview || targetChanged)) {
+        void loadInitPreview(current.id)
+      }
+      return
+    }
+    clearInitState()
     if (data.setup && !state.browse && !state.run) return preview()
     const run = data.run ? mergeRun(previous, data.run) :
       state.browse && data.runs?.some(r => r.run_id === previous?.run_id) ? previous : null
@@ -268,6 +377,7 @@ function local() {
   studio?.resize.disconnect()
   studio = null
   select(null)
+  clearInitState()
   Object.assign(state, { preview: false, browse: true, rows: [], skipped: 0, setup: !host, query: '', project: null })
   draw()
   if (host) void refresh(null, true)
@@ -494,6 +604,25 @@ $('notice').onclick = event => {
   if (!button || state.form?.busy) return
   const { action } = button.dataset
   if (action === 'retry-observe') return void refresh(currentId(), true)
+  if (action === 'init-write') return void runInitWrite(value || state.unconfiguredWorkspace?.id)
+  if (action === 'init-preview-retry') {
+    state.initUnsupported = false
+    state.initError = null
+    return void loadInitPreview(value || state.unconfiguredWorkspace?.id)
+  }
+  if (action === 'init-copy-yaml') {
+    const text = state.initPreview?.yaml || ''
+    if (!text) return
+    const resetCopy = () => {
+      const copyTimer = setTimeout(() => button.replaceChildren(icon('copy'), 'Copy YAML'), 1500)
+      copyTimer?.unref?.()
+    }
+    navigator.clipboard?.writeText(text).then(
+      () => { button.replaceChildren(icon('check'), 'Copied'); resetCopy() },
+      () => { button.replaceChildren(icon('close'), 'Copy failed'); resetCopy() }
+    )
+    return
+  }
   if (action === 'switch') return state.preview ? local() : preview()
 }
 if ($('workspace')) {
@@ -555,6 +684,17 @@ $('content').oninput = event => {
 }
 $('content').onchange = event => {
   if (studio || state.form?.busy) return
+  if (event.target.id === 'init-workspace' && state.setup) {
+    const next = state.unconfiguredWorkspaces.find(w => w.id === event.target.value)
+    if (next && next.id !== state.unconfiguredWorkspace?.id) {
+      state.unconfiguredWorkspace = next
+      state.initPreview = null
+      state.initError = null
+      state.initUnsupported = false
+      void loadInitPreview(next.id)
+    }
+    return
+  }
   if (event.target.name === 'recovery-edits' && state.form?.recovery) {
     state.form.recovery.edits = event.target.value === 'discard' ? 'discard' : 'keep'
     return
@@ -599,6 +739,25 @@ $('content').onclick = event => {
   if (['answer', 'approve', 'resume', 'promote', 'cancel', 'sync', 'project_tick'].includes(action)) return show(runAction(state, action, value))
   if (action === 'browse') return browse()
   if (action === 'retry-observe') return void refresh(currentId(), true)
+  if (action === 'init-write') return void runInitWrite(value || state.unconfiguredWorkspace?.id)
+  if (action === 'init-preview-retry') {
+    state.initUnsupported = false
+    state.initError = null
+    return void loadInitPreview(value || state.unconfiguredWorkspace?.id)
+  }
+  if (action === 'init-copy-yaml') {
+    const text = state.initPreview?.yaml || ''
+    if (!text) return
+    const resetCopy = () => {
+      const copyTimer = setTimeout(() => button.replaceChildren(icon('copy'), 'Copy YAML'), 1500)
+      copyTimer?.unref?.()
+    }
+    navigator.clipboard?.writeText(text).then(
+      () => { button.replaceChildren(icon('check'), 'Copied'); resetCopy() },
+      () => { button.replaceChildren(icon('close'), 'Copy failed'); resetCopy() }
+    )
+    return
+  }
   if (action === 'switch') return state.preview ? local() : preview()
   if (action === 'select') {
     if (!state.preview) {

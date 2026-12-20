@@ -549,3 +549,51 @@ select.entry { min-width: 0; text-overflow: ellipsis; cursor: pointer }
 .model { padding: 0 5px; border-radius: 4px; background: var(--hover); color: var(--dim); font-size: 11px }
 .model.active { color: var(--ink); font-weight: 550; outline: 1px solid currentColor }
 .model.failed, .model.interrupted { color: var(--red) }
+
+/* Turnkey repository onboarding card */
+.init-card { gap: 10px; min-width: 0 }
+.init-card > * { min-width: 0 }
+.init-card-head { flex-wrap: wrap; gap: 6px; align-items: center }
+.init-stack-badge { padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; color: var(--gold); background: color-mix(in srgb, var(--gold) 12%, transparent); border: 1px solid color-mix(in srgb, var(--gold) 28%, transparent); white-space: nowrap }
+.init-repo-row { display: flex; align-items: center; gap: 7px; min-width: 0; padding: 7px 9px; border-radius: 7px; border: 1px solid var(--line); background: var(--bg) }
+.init-repo-row > .icon { color: var(--gold); flex: none }
+.init-repo-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 7px; min-width: 0; overflow-wrap: anywhere }
+.init-repo-name { font-size: 12.5px; color: var(--ink) }
+.init-branch { padding: 1px 6px; border-radius: 4px; background: var(--hover); color: var(--dim); font-size: 10.5px }
+.init-github { font-size: 11px }
+.init-workspace-select { flex: 1 1 auto; min-width: 0; font: 550 12px/1.3 inherit; color: var(--ink); background: transparent; border: 0; cursor: pointer }
+.init-workspace-select:focus-visible { outline: 2px solid var(--blue); border-radius: 4px }
+.init-facts { display: grid; gap: 7px; padding: 8px 0; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); min-width: 0 }
+.init-fact { display: grid; grid-template-columns: minmax(52px, auto) minmax(0, 1fr); gap: 6px 10px; align-items: baseline; min-width: 0 }
+.init-fact-label { font-size: 11px; white-space: nowrap }
+.init-fact-value { min-width: 0; overflow-wrap: anywhere; font-size: 11.5px }
+.init-chip { padding: 1px 6px; border-radius: 4px; background: var(--hover); color: var(--ink); font-size: 11px }
+.init-runner-val { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 5px }
+.init-runner-ok { font-size: 10.5px; font-weight: 550; color: var(--green) }
+.init-cmd-list { display: grid; gap: 4px; min-width: 0 }
+.init-cmd { display: block; padding: 3px 6px; border-radius: 5px; background: var(--hover); color: var(--ink); font-size: 10.5px; line-height: 1.4; overflow-wrap: anywhere; word-break: break-word }
+.init-doctor-ok { display: flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--green) }
+.init-doctor-ok .icon { width: 14px; height: 14px }
+.init-doctor-list { margin-top: 0 }
+.init-yaml { border: 1px solid var(--line); border-radius: 7px; background: var(--bg); min-width: 0; overflow: hidden }
+.init-yaml-summary { display: flex; align-items: center; gap: 6px; padding: 7px 9px; cursor: pointer; list-style: none; font-size: 11.5px; min-width: 0 }
+.init-yaml-summary::-webkit-details-marker { display: none }
+.init-yaml-summary > .icon:first-child { color: var(--dim); width: 14px; height: 14px }
+.init-yaml-summary code { color: var(--ink); overflow-wrap: anywhere; min-width: 0 }
+.init-yaml-hint { margin-left: auto; font-size: 10.5px; flex: none }
+.init-yaml-summary > .icon:last-child { width: 12px; height: 12px; color: var(--dim); flex: none }
+.init-yaml[open] .init-yaml-summary > .icon:last-child { transform: rotate(180deg) }
+.init-code { margin: 0; padding: 8px 10px; border-top: 1px solid var(--line); background: color-mix(in srgb, var(--ink) 3%, var(--bg)); max-width: 100%; overflow-x: auto; font: 10.5px/1.5 "SF Mono", Menlo, Consolas, monospace; color: var(--ink) }
+.init-code code { font: inherit; white-space: pre-wrap; overflow-wrap: anywhere }
+.init-error { margin: 0 }
+.init-actions { display: grid; gap: 7px; min-width: 0 }
+.init-actions .primary { margin-top: 2px; text-align: center }
+.init-secondary-actions { display: flex; flex-wrap: wrap; gap: 6px; min-width: 0 }
+.init-secondary-actions .secondary { margin-top: 0; flex: 1 1 auto; display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-width: 0; white-space: normal; text-align: center }
+.init-secondary-actions .secondary .icon { width: 13px; height: 13px }
+@media (max-width: 285px) {
+  .init-card { padding: 11px }
+  .init-fact { grid-template-columns: minmax(0, 1fr); gap: 2px }
+  .init-actions .primary { font-size: 12px; padding: 7px 9px }
+  .init-secondary-actions .secondary { font-size: 11.5px; padding: 6px 8px }
+}

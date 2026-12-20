@@ -3,6 +3,7 @@ import { kinds } from './studio-model.mjs'
 import { canEdit, connection, editView } from './gate.mjs'
 import { breadcrumb, childrenView } from './project-view.mjs'
 import { isParent } from './project-model.mjs'
+import { initCard } from './init-view.mjs'
 
 const paths = {
   studio: 'M3 3h7v6H3zM14 15h7v6h-7zM6.5 9v6a3 3 0 0 0 3 3H14M14 6h7m-3.5-3.5v7',
@@ -120,13 +121,7 @@ function rowStatus(row, { preview, run }) {
 export function browser(state) {
   const root = el('section', 'browser', el('h2', '', state.preview ? 'Preview runs' : 'Local runs'))
   if (state.setup || (state.errorCode === 'configuration' && !state.rows.length && !state.run)) {
-    const card = el('section', 'setup-card',
-      el('strong', 'setup-title', state.setup ? 'Connect a workspace' : 'Zero-config setup'),
-      el('p', 'setup-copy', 'Drop ', el('code', '', '.giraffe/config.yml'), ' or ', el('code', '', 'config/orca.json'),
-        ' into any local Orca workspace to connect automatically — no plugin settings required.'),
-      el('p', 'muted setup-alt', 'Or set optional path overrides in Settings → Plugins → Giraffe.'),
-      button('primary', 'switch', '', 'Preview zero-config demo', icon('arrow')))
-    root.append(card)
+    root.append(initCard(state))
     return root
   }
   if (!state.rows.length && !state.error) {

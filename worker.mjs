@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs'
-import { basename, isAbsolute, join } from 'node:path'
+import { basename, isAbsolute, join, relative } from 'node:path'
 import { bundledPaths, execute, failure, issueFromOrca, projectFromOrca } from './bridge.mjs'
 import { pullRequest } from './panel/pull-request.mjs'
 
@@ -10,8 +10,9 @@ const identifier = /^[A-Z][A-Z0-9_]*-[1-9][0-9]*$/
 const adoptWorkflow = 'adopt-pr'
 const authoring = ['workflows', 'validate_workflow', 'save_workflow']
 const inspections = ['observe', 'artifact', 'doctor']
+const initActions = ['init_preview', 'init_write']
 const edits = ['catalog_nodes', 'propose_edit', 'confirm_edit']
-const methods = [...inspections, 'restore', 'review', 'start', 'project_tick', 'answer', 'approve', 'request_changes', 'resume', 'promote', 'cancel', 'sync', ...edits, ...authoring]
+const methods = [...inspections, ...initActions, 'restore', 'review', 'start', 'project_tick', 'answer', 'approve', 'request_changes', 'resume', 'promote', 'cancel', 'sync', ...edits, ...authoring]
 
 export const CONFIG_CANDIDATES = [
   '.giraffe/config.yml',
@@ -134,6 +135,17 @@ function validate(action, input) {
   if (action === 'observe') return { args: argumentsFor(input) }
   if (action === 'doctor') {
     only(input || {}, [])
+    return {}
+  }
+  if (action === 'init_preview' || action === 'init_write') {
+    only(input || {}, action === 'init_write' ? ['workspace_id', 'force'] : ['workspace_id'])
+    const wid = input?.workspace_id
+    if (wid !== undefined && wid !== null && (typeof wid !== 'string' || !wid.trim() || wid.length > 256)) {
+      throw new Error('Invalid workspace ID')
+    }
+    if (action === 'init_write' && input?.force !== undefined && typeof input.force !== 'boolean') {
+      throw new Error('Invalid force option')
+    }
     return {}
   }
   if (action === 'artifact') {
@@ -328,6 +340,77 @@ export function sanitizeDoctorChecks(result, context = {}) {
   return checks.length ? { ok: result.ok, checks } : null
 }
 
+function publicWorkspace(w) {
+  return { id: w.id, name: w.name, branch: w.branch, focused: Boolean(w.focused) }
+}
+
+function sanitizeCommand(cmd) {
+  if (!Array.isArray(cmd) || !cmd.length || cmd.length > 32) return null
+  if (!cmd.every(part => typeof part === 'string' && part.length <= 512)) return null
+  return cmd.slice()
+}
+
+function sanitizeCommandList(list) {
+  if (!Array.isArray(list)) return []
+  return list.slice(0, 12).map(sanitizeCommand).filter(Boolean)
+}
+
+export function sanitizeInitResult(action, result, workspace) {
+  if (result?.error) return result
+  if (!result || typeof result !== 'object' || result.ok !== true ||
+      typeof result.yaml !== 'string' || Buffer.byteLength(result.yaml) > 32768 ||
+      !result.detected || typeof result.detected !== 'object' || Array.isArray(result.detected)) {
+    return failure('version')
+  }
+  const rawConfigPath = typeof result.config_path === 'string' ? result.config_path : ''
+  const context = { configPath: rawConfigPath, rootPath: workspace.rootPath || '' }
+  let relConfig = '.giraffe/config.yml'
+  if (rawConfigPath && workspace.rootPath) {
+    const rel = relative(workspace.rootPath, rawConfigPath)
+    if (rel && !rel.startsWith('..') && !isAbsolute(rel)) relConfig = rel
+  }
+  const raw = result.detected
+  const detected = {
+    stack: typeof raw.stack === 'string' && raw.stack.trim() ? raw.stack.trim().slice(0, 40) : 'unknown',
+    checks: sanitizeCommandList(raw.checks),
+    lint: sanitizeCommandList(raw.lint),
+    spec_command: sanitizeCommand(raw.spec_command),
+    base: typeof raw.base === 'string' && raw.base.trim() ? raw.base.trim().slice(0, 128) : 'main',
+    pr_base: typeof raw.pr_base === 'string' && raw.pr_base.trim() ? raw.pr_base.trim().slice(0, 128) : 'main',
+    github_repo: typeof raw.github_repo === 'string' && raw.github_repo.trim() ? raw.github_repo.trim().slice(0, 150) : null,
+    runner: typeof raw.runner === 'string' && raw.runner.trim() ? raw.runner.trim().slice(0, 64) : 'claude',
+    available_runners: Array.isArray(raw.available_runners)
+      ? raw.available_runners.filter(r => typeof r === 'string' && r.trim()).map(r => r.trim().slice(0, 40)).slice(0, 10)
+      : [],
+    runner_note: sanitizeDoctorText(raw.runner_note, context),
+    instructions: Array.isArray(raw.instructions)
+      ? raw.instructions.filter(i => typeof i === 'string' && i.trim() && !isAbsolute(i) && i.length <= 256).slice(0, 12)
+      : [],
+    ...(typeof raw.ruby_version === 'string' && raw.ruby_version.trim() ? { ruby_version: raw.ruby_version.trim().slice(0, 40) } : {}),
+    ...(typeof raw.node_version === 'string' && raw.node_version.trim() ? { node_version: raw.node_version.trim().slice(0, 40) } : {}),
+    ...(typeof raw.package_manager === 'string' && raw.package_manager.trim() ? { package_manager: raw.package_manager.trim().slice(0, 40) } : {})
+  }
+  const base = {
+    ok: true,
+    workspace: publicWorkspace(workspace),
+    config_path: relConfig,
+    detected,
+    yaml: result.yaml
+  }
+  if (action === 'init_preview') {
+    return {
+      ...base,
+      exists: Boolean(result.exists),
+      doctor_preview: sanitizeDoctorChecks(result.doctor_preview, context)
+    }
+  }
+  return {
+    ...base,
+    written: Boolean(result.written),
+    doctor: sanitizeDoctorChecks(result.doctor, context)
+  }
+}
+
 function checked(result, query, context) {
   if (query.action === 'artifact') return checkedArtifact(result, query)
   if (query.action === 'doctor') {
@@ -381,15 +464,15 @@ export function findWorkspaceConfig(rootPath, exists = existsSync) {
   return null
 }
 
-export async function discoverWorkspaces(orca, exists = existsSync) {
-  if (!orca?.host?.call) return []
+async function discoverLocalWorkspaces(orca, exists = existsSync) {
+  if (!orca?.host?.call) return { configured: [], unconfigured: [], all: [] }
   let list
-  try { list = await orca.host.call('workspace.list', {}) } catch { return [] }
+  try { list = await orca.host.call('workspace.list', {}) } catch { return { configured: [], unconfigured: [], all: [] } }
   const local = (list?.workspaces || []).filter(w =>
     w && (w.hostId === 'local' || w.hostId === null || w.hostId === undefined) &&
     typeof w.path === 'string' && isAbsolute(w.path)
   )
-  if (!local.length) return []
+  if (!local.length) return { configured: [], unconfigured: [], all: [] }
 
   let ctx = null
   try { ctx = await orca.host.call('workspace.readContext', {}) } catch { ctx = null }
@@ -399,22 +482,38 @@ export async function discoverWorkspaces(orca, exists = existsSync) {
   ) || null
 
   const ordered = focused ? [focused, ...local.filter(w => w.id !== focused.id)] : local
-  const seen = new Set()
-  const discovered = []
+  const seenConfig = new Set()
+  const seenRoot = new Set()
+  const configured = []
+  const unconfigured = []
+  const all = []
   for (const w of ordered) {
     const configPath = findWorkspaceConfig(w.path, exists)
-    if (!configPath || seen.has(configPath)) continue
-    seen.add(configPath)
-    discovered.push({
+    const entry = {
       id: String(w.id),
       name: String(w.name || basename(w.path)),
       branch: w.branch ? String(w.branch) : null,
       rootPath: w.path,
       configPath,
       focused: Boolean(focused && w.id === focused.id)
-    })
+    }
+    if (configPath) {
+      if (seenConfig.has(configPath)) continue
+      seenConfig.add(configPath)
+      configured.push(entry)
+      all.push(entry)
+    } else if (!seenRoot.has(w.path)) {
+      seenRoot.add(w.path)
+      unconfigured.push(entry)
+      all.push(entry)
+    }
   }
-  return discovered
+  return { configured, unconfigured, all }
+}
+
+export async function discoverWorkspaces(orca, exists = existsSync) {
+  const { configured } = await discoverLocalWorkspaces(orca, exists)
+  return configured
 }
 
 async function resolvePaths(orca, rawSettings, state) {
@@ -433,42 +532,103 @@ async function resolvePaths(orca, rawSettings, state) {
 
   const bundled = bundledPaths()
   const effectiveGiraffePath = giraffePath || (bundled.available ? bundled.cli : '')
+  const local = await discoverLocalWorkspaces(orca)
 
   if (configPath) {
     return {
       paths: { giraffePath: effectiveGiraffePath, configPath, runsDir, rubyPath },
       workspaces: [],
-      activeWorkspace: null
+      activeWorkspace: null,
+      unconfiguredWorkspaces: local.unconfigured.map(publicWorkspace),
+      unconfiguredTarget: local.unconfigured[0] || null,
+      allLocal: local.all
     }
   }
 
-  const discovered = await discoverWorkspaces(orca)
-  if (discovered.length) {
-    const active = (state.selectedId && discovered.find(w => w.id === state.selectedId)) || discovered[0]
+  if (local.configured.length) {
+    const active = (state.selectedId && local.configured.find(w => w.id === state.selectedId)) || local.configured[0]
     if (state.selectedId && active.id !== state.selectedId) state.selectedId = null
     return {
       paths: { giraffePath: effectiveGiraffePath, configPath: active.configPath, runsDir, rubyPath },
-      workspaces: discovered.map(({ id, name, branch, focused }) => ({ id, name, branch, focused })),
+      workspaces: local.configured.map(publicWorkspace),
       activeWorkspace: { id: active.id, name: active.name, branch: active.branch },
-      rootPath: active.rootPath
+      rootPath: active.rootPath,
+      unconfiguredWorkspaces: local.unconfigured.map(publicWorkspace),
+      unconfiguredTarget: local.unconfigured[0] || null,
+      allLocal: local.all
     }
   }
 
   return {
     paths: { giraffePath: effectiveGiraffePath, configPath: '', runsDir, rubyPath },
     workspaces: [],
-    activeWorkspace: null
+    activeWorkspace: null,
+    unconfiguredWorkspaces: local.unconfigured.map(publicWorkspace),
+    unconfiguredTarget: local.unconfigured[0] || null,
+    allLocal: local.all
+  }
+}
+
+async function handleInit(orca, state, action, input, signal) {
+  validate(action, input)
+  const resolved = await resolvePaths(orca, await orca.settings.get(), state)
+  if (resolved.invalid || !resolved.paths.giraffePath) return failure('configuration')
+  const requestedId = typeof input?.workspace_id === 'string' && input.workspace_id.trim() ? input.workspace_id.trim() : null
+  const target = requestedId
+    ? resolved.allLocal.find(w => w.id === requestedId)
+    : resolved.unconfiguredTarget || resolved.allLocal[0]
+  if (!target) return failure('configuration')
+
+  const query = action === 'init_write'
+    ? { action: 'init_write', dir: target.rootPath, force: Boolean(input?.force) }
+    : { action: 'init_preview', dir: target.rootPath }
+
+  const raw = await execute(resolved.paths, query, [], signal)
+  const sanitized = sanitizeInitResult(action, raw, target)
+  if (action !== 'init_write' || sanitized.error || !sanitized.written) return sanitized
+
+  // Refresh workspace discovery & observe automatically so the panel transitions immediately.
+  const discovered = await discoverWorkspaces(orca)
+  const matched = discovered.find(w => w.id === target.id || w.rootPath === target.rootPath) || null
+  if (matched) state.selectedId = matched.id
+  const publicList = discovered.map(publicWorkspace)
+  const active = matched ? { id: matched.id, name: matched.name, branch: matched.branch } : null
+  let observed = null
+  if (matched) {
+    const nextPaths = { ...resolved.paths, configPath: matched.configPath }
+    const doctorContext = { configPath: matched.configPath, rootPath: matched.rootPath }
+    observed = checked(await execute(nextPaths, { action: 'observe' }, [], signal), { action: 'observe' }, doctorContext)
+    if (observed && typeof observed === 'object' && publicList.length) {
+      observed = { ...observed, workspaces: publicList, active_workspace: active }
+    }
+  }
+  return {
+    ...sanitized,
+    workspaces: publicList,
+    active_workspace: active,
+    observe: observed
   }
 }
 
 async function handle(orca, state, action, input, signal, lookup, projectLookup) {
+  if (initActions.includes(action)) return handleInit(orca, state, action, input, signal)
   const { args, kind, reference, key, pr, mismatch } = validate(action, input)
   if (mismatch) return { code: 'workflow', error: mismatch }
   const resolved = await resolvePaths(orca, await orca.settings.get(), state)
   if (resolved.invalid) return failure('configuration')
-  const { paths, workspaces, activeWorkspace, rootPath } = resolved
+  const { paths, workspaces, activeWorkspace, rootPath, unconfiguredTarget, unconfiguredWorkspaces } = resolved
   const { giraffePath, configPath, runsDir } = paths
-  if (!giraffePath || !(configPath || runsDir)) return action === 'observe' ? { setup: true } : failure('configuration')
+  if (!giraffePath || !(configPath || runsDir)) {
+    if (action !== 'observe') return failure('configuration')
+    if (giraffePath && unconfiguredTarget) {
+      return {
+        setup: true,
+        unconfigured_workspace: publicWorkspace(unconfiguredTarget),
+        unconfigured_workspaces: unconfiguredWorkspaces
+      }
+    }
+    return { setup: true }
+  }
   if ((!inspections.includes(action) || action === 'doctor') && action !== 'restore' && !configPath) return failure('configuration')
 
   const query = { action, ...input }

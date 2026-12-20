@@ -36,7 +36,9 @@ const messages = {
   artifact_unavailable: 'The local copy is missing or could not be verified. Refresh the run and try again.',
   artifact_private: 'This artifact contains private or unsupported content. Only its metadata is available.',
   artifact_large: 'This artifact is too large to preview safely.',
-  timeout: 'Giraffe took too long to respond. Refresh to retry.'
+  timeout: 'Giraffe took too long to respond. Refresh to retry.',
+  init_exists: 'A Giraffe configuration already exists in this workspace.',
+  init_unsupported: 'This Giraffe executable does not support repository initialization. Create .giraffe/config.yml manually or use the bundled engine.'
 }
 
 export const failure = code => ({ code, error: messages[code] })
@@ -322,19 +324,20 @@ function refusal(error, fallback) {
   if (/^state was not stored:/i.test(message)) return failure('sensitive')
   if (/^request interrupted/.test(message)) return failure('interrupted')
   if (/^request ID already used/.test(message)) return failure('conflict')
+  if (/already exists\b/i.test(message)) return failure('init_exists')
   if (/^(?:--(?:extra-turns|keep-edits|discard-edits)|a human approval needs|an answer cannot be empty|at least one answer is required|duplicate question)/i.test(message)) return failure('invalid')
   if (/^(this run already|no open question|run cancelled|a published run)/i.test(message)) return failure('unavailable')
   return failure(fallback)
 }
 
-const reading = action => ['observe', 'artifact', 'review', 'workflows', 'validate_workflow', 'catalog_nodes', 'propose_edit', 'doctor'].includes(action)
+const reading = action => ['observe', 'artifact', 'review', 'workflows', 'validate_workflow', 'catalog_nodes', 'propose_edit', 'doctor', 'init_preview'].includes(action)
 const pullRequestReview = query => query?.action === 'review' && Boolean(query.pull_request)
 const ghCredentials = ['GH_TOKEN', 'GITHUB_TOKEN', 'GH_CONFIG_DIR']
 const credentials = ['SSH_AUTH_SOCK', ...ghCredentials, 'CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_API_KEY', 'TEMPER_TOKEN']
 
 export function controllerEnvironment(ruby, query, source = process.env, options = {}) {
   const extra = pullRequestReview(query) ? ghCredentials
-    : reading(query?.action) || query?.action === 'save_workflow' ? [] : credentials
+    : reading(query?.action) || ['save_workflow', 'init_write'].includes(query?.action) ? [] : credentials
   if (options.bundled) {
     const libDirs = options.libDirs || bundledPaths().libDirs
     return environment(ruby, ['SHELL', ...extra], source, { rubylib: libDirs })
@@ -358,6 +361,7 @@ export async function execute(paths, query, args, signal) {
   if (!cli) return failure('configuration')
   const { configPath: config, runsDir: root } = paths
   const checking = reading(query.action)
+  const initAction = query.action === 'init_preview' || query.action === 'init_write'
 
   let ruby = paths.rubyPath || ''
   let autoDiscovered = false
@@ -368,13 +372,14 @@ export async function execute(paths, query, args, signal) {
   }
 
   const runOnce = async rubyBin => {
-    const argv = config ? ['control', '--config', config] :
-      query.action === 'restore' ? ['restore', query.run_id, '--context', query.context, ...(query.ticket ? ['--ticket', query.ticket] : []), '--destination', join(root, 'restored', query.run_id)] :
-        [query.action, ...args, '--runs-dir', root]
+    const argv = initAction ? ['control'] :
+      config ? ['control', '--config', config] :
+        query.action === 'restore' ? ['restore', query.run_id, '--context', query.context, ...(query.ticket ? ['--ticket', query.ticket] : []), '--destination', join(root, 'restored', query.run_id)] :
+          [query.action, ...args, '--runs-dir', root]
     if (rubyBin) argv.unshift(cli)
     const env = controllerEnvironment(rubyBin || null, query, process.env, useBundled ? { bundled: true, libDirs: bundled.libDirs } : {})
     const result = await invoke(rubyBin || cli, argv, env, {
-      ...controllerOptions(query.action, signal, query), body: config ? query : undefined
+      ...controllerOptions(query.action, signal, query), body: config || initAction ? query : undefined
     })
     if (Buffer.byteLength(JSON.stringify(result)) > 950000) return failure('large')
     return result
@@ -390,6 +395,13 @@ export async function execute(paths, query, args, signal) {
       }
     }
     if (query.action === 'artifact') return refusal(error, 'artifact_unavailable')
+    if (initAction) {
+      const refused = refusal(error, 'init_unsupported')
+      if (['configuration', 'invalid', 'init_unsupported', 'version'].includes(refused.code)) {
+        return { ...failure('init_unsupported'), unsupported: true }
+      }
+      return refused
+    }
     return refusal(error, !checking ? 'unknown' : query.action === 'observe' && query.id ? 'read' : 'configuration')
   }
 }
