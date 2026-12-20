@@ -286,3 +286,12 @@ test('warnings printed by the CLI have terminal control characters stripped', ()
   assert.ok(!r.stderr.includes('\u001b'))
   rmSync(dir, { recursive: true, force: true })
 })
+
+test('multiline custom-node prompts are preserved as escaped YAML scalars', () => {
+  const prompt = 'Check the logs.\nRecord the result.'
+  const f = form({ nodes: [{ id: 'c1', kind: 'custom', name: 'Review', before: 'PUBLISH', after: [], prompt }] })
+  assert.equal(extractCanonicalPolicy(f).nodes[0].prompt, prompt)
+  const yaml = renderWorkflowYaml(extractCanonicalPolicy(f))
+  assert.ok(yaml.includes(JSON.stringify(prompt)))
+  assert.throws(() => extractCanonicalPolicy(form({ name: 'a\nb' })), /control character/)
+})
