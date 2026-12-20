@@ -27,7 +27,7 @@ function addRun(runs, id, state, { worktree = true } = {}) {
 const st = (status, extra = {}) => `${JSON.stringify({ status: 'running' })}\n${JSON.stringify({ status, ...extra })}\n`
 
 test('parseArgs defaults and validation', () => {
-  assert.deepEqual(parseArgs([]), { apply: false, dryRun: false, json: false, keepLatest: 0, includeFailed: false, force: false, runsDir: null, config: null })
+  assert.deepEqual(parseArgs([]), { apply: false, dryRun: false, json: false, keepLatest: 0, includeFailed: false, compactState: false, force: false, runsDir: null, config: null })
   assert.equal(parseArgs(['--keep-latest', '3', '--apply']).keepLatest, 3)
   for (const bad of [['--keep-latest', '-1'], ['--keep-latest', '1.5'], ['--keep-latest'], ['--runs-dir'], ['--bogus'], ['--apply', '--dry-run']]) {
     assert.throws(() => parseArgs(bad), PruneError, bad.join(' '))

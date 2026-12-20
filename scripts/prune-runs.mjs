@@ -6,12 +6,13 @@ import { lstatSync, readdirSync, readFileSync, realpathSync, rmSync } from 'node
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-const USAGE = `Usage: prune-runs.mjs [--apply | --dry-run] [--json] [--keep-latest <N>] [--include-failed] [--force] [--runs-dir <dir>] [--config <path>]
+const USAGE = `Usage: prune-runs.mjs [--apply | --dry-run] [--json] [--keep-latest <N>] [--include-failed] [--compact-state] [--force] [--runs-dir <dir>] [--config <path>]
   --apply            Remove eligible worktrees (default is a dry run)
   --dry-run          Report only (default)
   --json             Machine-readable output
   --keep-latest <N>  Keep worktrees of the N newest terminal runs (default 0)
   --include-failed   Also prune worktrees of failed runs
+  --compact-state    Also shrink terminal runs' run.state.jsonl to its final snapshot (opt-in)
   --force            Also remove worktrees with uncommitted or untracked changes
   --runs-dir <dir>   Runs directory (default .giraffe/runs)
   --config <path>    Discover the runs directory from a Giraffe config`
@@ -30,7 +31,7 @@ const fail = message => { throw new PruneError(message) }
 const usageFail = message => fail(`${message}\n${USAGE}`)
 
 export function parseArgs(argv) {
-  const opts = { apply: false, dryRun: false, json: false, keepLatest: 0, includeFailed: false, force: false, runsDir: null, config: null }
+  const opts = { apply: false, dryRun: false, json: false, keepLatest: 0, includeFailed: false, compactState: false, force: false, runsDir: null, config: null }
   const args = [...argv]
   const value = flag => {
     const v = args.shift()
@@ -44,6 +45,7 @@ export function parseArgs(argv) {
       case '--dry-run': opts.dryRun = true; break
       case '--json': opts.json = true; break
       case '--include-failed': opts.includeFailed = true; break
+      case '--compact-state': opts.compactState = true; break
       case '--force': opts.force = true; break
       case '--runs-dir': opts.runsDir = value(arg); break
       case '--config': opts.config = value(arg); break
