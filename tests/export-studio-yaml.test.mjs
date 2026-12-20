@@ -239,32 +239,29 @@ test('print mode leaves an existing config byte-identical and errors carry no ho
   rmSync(dir, { recursive: true })
 })
 
-test('--write refuses templates that extend a parent unless --local-edits-only', () => {
+test('--write works for parent templates and warns without failing', () => {
   const dir = tmp()
   const config = join(dir, 'c.yml')
   const store = writeStore(dir, lib(form()))
-  assert.throws(() => exportStudioWorkflow({ store, write: true, config }), /extends "default".*--local-edits-only/)
-  assert.equal(existsSync(config), false)
-  const res = exportStudioWorkflow({ store, write: true, config, localEditsOnly: true })
+  const res = exportStudioWorkflow({ store, write: true, config })
   assert.equal(res.written, true)
-  assert.match(res.warnings[0], /inherited/)
+  assert.match(res.warnings[0], /extends "default"/)
   const text = readFileSync(config, 'utf8')
-  assert.equal(exportStudioWorkflow({ store, write: true, config, localEditsOnly: true }).written, true)
+  exportStudioWorkflow({ store, write: true, config })
   assert.equal(readFileSync(config, 'utf8'), text)
-  assert.match(exportStudioWorkflow({ store }).warnings[0], /inherited/)
+  assert.match(exportStudioWorkflow({ store }).warnings[0], /extends/)
   rmSync(dir, { recursive: true })
 })
 
-test('project_mode templates cannot be written, and printing warns', () => {
+test('--write works for project_mode templates, warns, and omits project_mode', () => {
   const dir = tmp()
-  const config = join(dir, 'c.yml')
   for (const mode of ['prototype', 'stack']) {
+    const config = join(dir, `${mode}.yml`)
     const store = writeStore(dir, lib(form({ parent: null, project_mode: mode })))
-    assert.throws(() => exportStudioWorkflow({ store, write: true, config, localEditsOnly: true }), /project mode/)
-    assert.equal(existsSync(config), false)
-    const printed = exportStudioWorkflow({ store })
-    assert.match(printed.warnings[0], /project mode/)
-    assert.ok(!printed.yaml.includes('project_mode'))
+    const res = exportStudioWorkflow({ store, write: true, config })
+    assert.equal(res.written, true)
+    assert.match(res.warnings[0], /project mode/)
+    assert.ok(!readFileSync(config, 'utf8').includes('project_mode'))
   }
   rmSync(dir, { recursive: true })
 })
