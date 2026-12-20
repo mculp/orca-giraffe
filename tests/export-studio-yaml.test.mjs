@@ -165,7 +165,7 @@ test('exportStudioWorkflow reports missing and unsafe libraries', () => {
 
 test('--write appends, replaces idempotently, preserves other content, creates parents', () => {
   const dir = tmp()
-  const store = writeStore(dir, lib(form()))
+  const store = writeStore(dir, lib(form({ parent: null })))
   const config = join(dir, 'nested', '.giraffe', 'config.yml')
   exportStudioWorkflow({ store, write: true, config })
   assert.equal(readFileSync(config, 'utf8'), renderWorkflowYaml(extractCanonicalPolicy(form())))
@@ -184,7 +184,7 @@ test('--write appends, replaces idempotently, preserves other content, creates p
 
 test('CLI prints YAML, writes only with --write, and fails readably without home paths', () => {
   const dir = tmp()
-  const store = writeStore(dir, lib(form()))
+  const store = writeStore(dir, lib(form({ parent: null })))
   const config = join(dir, 'c.yml')
   const printed = spawnSync('node', [SCRIPT, '--store', store, '--config', config], { encoding: 'utf8' })
   assert.equal(printed.status, 0)
@@ -236,5 +236,17 @@ test('print mode leaves an existing config byte-identical and errors carry no ho
   exportStudioWorkflow({ store: writeStore(dir, lib(form())), config })
   assert.equal(Buffer.compare(before, readFileSync(config)), 0)
   assert.throws(() => exportStudioWorkflow({ store: join(dir, 'missing.json') }), e => !e.message.includes(dir))
+  rmSync(dir, { recursive: true })
+})
+
+test('--write refuses child templates; project modes are rejected', () => {
+  const dir = tmp()
+  const config = join(dir, 'c.yml')
+  const store = writeStore(dir, lib(form()))
+  assert.throws(() => exportStudioWorkflow({ store, write: true, config }), /Refusing --write/)
+  assert.equal(existsSync(config), false)
+  assert.match(exportStudioWorkflow({ store }).yaml, /^workflow:/)
+  assert.throws(() => extractCanonicalPolicy(form({ project_mode: 'prototype' })), /project mode/)
+  assert.throws(() => extractCanonicalPolicy(form({ project_mode: 'stack' })), /project mode/)
   rmSync(dir, { recursive: true })
 })

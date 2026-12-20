@@ -54,6 +54,9 @@ export function extractCanonicalPolicy(form) {
       fail(`Saved workflow is missing a non-empty string "${key}"; set it in Workflow Studio and save again`)
     }
   }
+  if (form.project_mode !== undefined && form.project_mode !== null && form.project_mode !== '') {
+    fail('Saved workflow uses a project mode (Project Prototype/Stack), which repository workflow YAML cannot express; it cannot be exported')
+  }
   const settings = form.settings === undefined ? {} : form.settings
   if (!isPlain(settings)) fail('"settings" must be an object; fix it in Workflow Studio and save again')
   const nodes = form.nodes === undefined ? [] : form.nodes
@@ -188,6 +191,9 @@ export function exportStudioWorkflow(options = {}) {
   const chosen = selectTemplate(loadTemplates(options), options)
   const yaml = renderWorkflowYaml(extractCanonicalPolicy(chosen.form))
   if (!write) return { yaml, id: chosen.id, written: false }
+  if (typeof chosen.form.parent === 'string' && chosen.form.parent !== '' && chosen.form.id !== 'default') {
+    fail('Refusing --write: this saved workflow only holds its own edits on top of a parent workflow, so replacing the repository workflow would drop inherited nodes or duplicate node IDs. Print it without --write and merge by hand, or save a standalone root workflow')
+  }
   const target = resolve(config)
   const existing = existsSync(target) ? readFileSync(target, 'utf8') : ''
   const next = upsertWorkflowYaml(existing, yaml)
