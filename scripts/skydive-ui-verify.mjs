@@ -187,9 +187,17 @@ export function runLiveTerraStep({
   if (inspectorRun.error) return { ok: false, error: inspectorRun.error }
   turns += inspectorRun.turns
 
-  const missingControls = ['Refresh runs', 'New run', 'Workflow Studio'].filter(name => {
+  // A control counts only if it is present and not reported disabled/inactive.
+  const controlActive = (name, label = name) => {
     const { ok, tree } = axTree(name)
-    return !ok || !tree.includes(name)
+    if (!ok) return false
+    const lines = tree.split('\n').filter(l => l.includes(label))
+    return lines.length > 0 && lines.some(l => !/\b(disabled|not enabled|inactive|dimmed)\b/i.test(l))
+  }
+  const missingControls = ['Refresh runs', 'New run', 'Workflow Studio'].filter(name => {
+    if (controlActive(name)) return false
+    // Before a workspace is configured the panel offers setup instead of New run.
+    return !(name === 'New run' && (controlActive('Connect a workspace') || controlActive('Zero-config setup')))
   })
   if (missingControls.length) {
     return { ok: false, error: `independent AX verification failed: Run Inspector controls missing or inactive (${missingControls.join(', ')})` }

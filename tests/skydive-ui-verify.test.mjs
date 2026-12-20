@@ -128,6 +128,17 @@ test('runLiveTerraStep fails closed when Run Inspector controls are missing', ()
   assert.match(outcome.error, /Run Inspector controls missing.*New run/)
 })
 
+test('runLiveTerraStep fails closed when an Inspector control is present but disabled', () => {
+  const outcome = runLive(liveExec({ axTree: q => (q === 'Refresh runs' ? '3 button (disabled) Refresh runs' : healthyAx(q)) }))
+  assert.equal(outcome.ok, false)
+  assert.match(outcome.error, /Run Inspector controls missing or inactive.*Refresh runs/)
+})
+
+test('runLiveTerraStep accepts the setup control in place of New run', () => {
+  const outcome = runLive(liveExec({ axTree: q => (q === 'New run' ? null : q === 'Zero-config setup' ? '4 text Zero-config setup' : healthyAx(q)) }))
+  assert.equal(outcome.ok, true)
+})
+
 test('runLiveTerraStep fails closed on an error banner even when Terra reports finished', () => {
   for (const banner of ['Something went wrong', 'Giraffe returned an unexpected response']) {
     const outcome = runLive(liveExec({ axTree: q => (q === banner ? `7 text ${banner}. Refresh and try again.` : healthyAx(q)) }))
