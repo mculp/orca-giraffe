@@ -1,0 +1,246 @@
+#!/usr/bin/env node
+// Executable Giraffe workflow_tools verifier for orca-giraffe.
+// Emits a single JSON object on stdout matching declared outputs:
+//   { "pass": boolean, "summary": string, "errors": string[] }
+// Exits 0 even when pass === false so Giraffe's ToolNode marks the failure
+// repairable and routes back to BUILD instead of treating the tool as crashed.
+import { execFileSync } from 'node:child_process'
+import { existsSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const CHROME_FLAKE_PATTERN = /Teardown watchdog expired|CVDisplayLinkCreateWithCGDisplay failed/i
+const MAX_ERROR_LEN = 320
+
+export function sanitizeText(text) {
+  return String(text || '')
+    .replace(/\/(?:Users|home|private|tmp|var|opt|Volumes)\/[^\s),;"']+/g, '<path>')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, MAX_ERROR_LEN)
+}
+
+export function resolveSkydiveBin(env = process.env, home = homedir(), exists = existsSync) {
+  const override = typeof env.ORCA_SKYDIVE_BIN === 'string' ? env.ORCA_SKYDIVE_BIN.trim() : ''
+  if (override && exists(override)) return override
+  const standard = join(home, '.local', 'bin', 'orca-skydive')
+  return exists(standard) ? standard : null
+}
+
+export function resolveTerraEnv(env = process.env, home = homedir(), exists = existsSync) {
+  const next = { ...env }
+  if (!next.OPENAI_API_KEY && !next.OPENAI_API_KEY_FILE) {
+    const defaultKeyFile = join(home, '.config', 'openai', 'api_key')
+    if (exists(defaultKeyFile)) next.OPENAI_API_KEY_FILE = defaultKeyFile
+  }
+  return next
+}
+
+export function parseLastJson(raw) {
+  const lines = String(raw || '')
+    .split(/\r?\n/)
+    .map(line => line.trim())
+    .filter(Boolean)
+  for (let i = lines.length - 1; i >= 0; i--) {
+    try {
+      const parsed = JSON.parse(lines[i])
+      if (parsed && typeof parsed === 'object') return parsed
+    } catch { /* keep scanning upward */ }
+  }
+  try {
+    const whole = JSON.parse(String(raw || '').trim())
+    if (whole && typeof whole === 'object') return whole
+  } catch { /* not JSON */ }
+  return null
+}
+
+function defaultExec(cmd, args, opts = {}) {
+  try {
+    const stdout = execFileSync(cmd, args, {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+      maxBuffer: 16 * 1024 * 1024,
+      ...opts
+    })
+    return { status: 0, stdout, stderr: '' }
+  } catch (error) {
+    return {
+      status: typeof error.status === 'number' ? error.status : 1,
+      stdout: typeof error.stdout === 'string' ? error.stdout : '',
+      stderr: typeof error.stderr === 'string' ? error.stderr : String(error.message || '')
+    }
+  }
+}
+
+export function runValidateStep(cwd, exec = defaultExec) {
+  const res = exec('orca', ['plugin', 'validate', '.', '--json'], { cwd, timeout: 30_000 })
+  const parsed = parseLastJson(res.stdout)
+  if (res.status === 0 && parsed?.ok === true && parsed?.result?.valid === true) {
+    return { ok: true, note: 'validate ok' }
+  }
+  const detail = parsed?.error?.message || res.stderr || res.stdout || `exit ${res.status}`
+  return { ok: false, error: `orca plugin validate failed: ${sanitizeText(detail)}` }
+}
+
+export function runPluginTestsStep(cwd, env = process.env, exec = defaultExec) {
+  const testEnv = { ...env, LC_ALL: 'C', GIRAFFE_SKIP_TERRA: '1' }
+  const res = exec('orca', ['plugin', 'test', '.', '--json'], { cwd, env: testEnv, timeout: 120_000 })
+  const parsed = parseLastJson(res.stdout)
+  if (res.status === 0 && parsed?.ok === true && parsed?.result?.code === 0) {
+    const fileCount = Array.isArray(parsed.result.files) ? parsed.result.files.length : 0
+    return { ok: true, note: `plugin tests ok (${fileCount} files)` }
+  }
+  const detail = parsed?.error?.message || res.stderr || res.stdout || `exit ${res.status}`
+  return { ok: false, error: `orca plugin test failed: ${sanitizeText(detail)}` }
+}
+
+export function runChromePanelStep(cwd, env = process.env, exec = defaultExec) {
+  const attempt = () => exec('bash', ['tests/orca_panel_test.sh'], { cwd, env, timeout: 90_000 })
+  let res = attempt()
+  if (res.status !== 0 && CHROME_FLAKE_PATTERN.test(`${res.stdout}\n${res.stderr}`)) {
+    res = attempt()
+  }
+  if (res.status === 0) {
+    const skipped = /skip:\s*Chrome not installed/i.test(res.stdout)
+    return { ok: true, note: skipped ? 'chrome panel skipped (no Chrome)' : 'chrome panel ok' }
+  }
+  return { ok: false, error: `orca_panel_test.sh failed: ${sanitizeText(res.stderr || res.stdout || `exit ${res.status}`)}` }
+}
+
+export function runLiveTerraStep({
+  cwd,
+  env = process.env,
+  platform = process.platform,
+  home = homedir(),
+  exists = existsSync,
+  exec = defaultExec
+}) {
+  if (env.GIRAFFE_SKIP_TERRA === '1') return { ok: true, skipped: true, note: 'terra skipped (GIRAFFE_SKIP_TERRA=1)' }
+  if (platform !== 'darwin') return { ok: true, skipped: true, note: `terra skipped (${platform})` }
+
+  const skydiveBin = resolveSkydiveBin(env, home, exists)
+  if (!skydiveBin) return { ok: true, skipped: true, note: 'terra skipped (orca-skydive not installed)' }
+
+  const terraEnv = resolveTerraEnv(env, home, exists)
+  const doctorRes = exec(skydiveBin, ['--terra', '--doctor'], { cwd, env: terraEnv, timeout: 15_000 })
+  const doctor = parseLastJson(doctorRes.stdout)
+  if (doctorRes.status !== 0 || !doctor?.api_key_configured || !doctor?.permissions?.accessibility || !doctor?.permissions?.screenshots) {
+    return { ok: true, skipped: true, note: 'terra skipped (doctor unavailable)' }
+  }
+
+  const winRes = exec('orca', ['computer', 'list-windows', '--app', 'Orca', '--json'], { cwd, env: terraEnv, timeout: 15_000 })
+  const winJson = parseLastJson(winRes.stdout)
+  const targetWindow = winJson?.result?.windows?.find(w => !w.isMinimized && !w.isOffscreen) || winJson?.result?.windows?.[0]
+  if (winRes.status !== 0 || !targetWindow?.id) {
+    return { ok: true, skipped: true, note: 'terra skipped (no Orca window)' }
+  }
+
+  const windowId = String(targetWindow.id)
+
+  // Ensure the Giraffe panel is open without stealing focus.
+  const openRes = exec('orca', ['plugin', 'open', 'local.giraffe', '--json'], { cwd, env: terraEnv, timeout: 15_000 })
+  const openJson = parseLastJson(openRes.stdout)
+  if (openRes.status !== 0 || openJson?.ok !== true) {
+    return { ok: false, error: `orca plugin open local.giraffe failed: ${sanitizeText(openJson?.error?.message || openRes.stderr || openRes.stdout)}` }
+  }
+
+  // Independent check 1: confirm local.giraffe plugin is healthy and approved.
+  const listRes = exec('orca', ['plugin', 'list', '--json'], { cwd, env: terraEnv, timeout: 15_000 })
+  const listJson = parseLastJson(listRes.stdout)
+  const giraffePlugin = listJson?.result?.plugins?.find(p => p.pluginKey === 'local.giraffe')
+  if (!giraffePlugin || giraffePlugin.needsReconsent || !['running', 'idle'].includes(giraffePlugin.status)) {
+    return { ok: false, error: `local.giraffe plugin unhealthy: status=${giraffePlugin?.status || 'missing'} needsReconsent=${Boolean(giraffePlugin?.needsReconsent)}` }
+  }
+
+  // Background Terra check pinned to the Orca window: safe button interaction only (never native <select> popups).
+  const prompt = [
+    'Work ONLY inside the Giraffe right sidebar panel. Do NOT click dropdown/select pop-up menus or leave the Giraffe panel.',
+    'If Workflow Studio is already open, click the Runs back button and then click the Workflow Studio icon button to confirm a fresh render.',
+    'Otherwise click Refresh runs and then click the Workflow Studio icon button.',
+    'Verify the Workflow Studio diagram renders cleanly with no error banner and report the step count.'
+  ].join(' ')
+
+  const terraRes = exec(
+    skydiveBin,
+    ['--terra', '--app', 'Orca', '--window-id', windowId, '--execute', '--verify-text', 'Workflow Studio', '--max-turns', '6', '--max-actions', '6', prompt],
+    { cwd, env: terraEnv, timeout: 90_000 }
+  )
+  const terraReport = parseLastJson(terraRes.stdout)
+  if (terraRes.status !== 0 || terraReport?.state !== 'finished' || terraReport?.verification !== 'text_present') {
+    const reason = terraReport?.reason || terraRes.stderr || terraRes.stdout || `exit ${terraRes.status}`
+    return { ok: false, error: `background Terra check failed: ${sanitizeText(reason)}` }
+  }
+
+  // Independent check 2: verify Workflow Studio and Giraffe controls directly in Orca's AX tree (never trust Terra alone).
+  const axRes = exec('orca', ['computer', 'get-app-state', '--app', 'Orca', '--window-id', windowId, '--query', 'Workflow Studio', '--no-screenshot', '--json'], {
+    cwd,
+    env: terraEnv,
+    timeout: 15_000
+  })
+  const axJson = parseLastJson(axRes.stdout)
+  const treeText = String(axJson?.result?.snapshot?.treeText || '')
+  if (axRes.status !== 0 || !treeText.includes('Workflow Studio')) {
+    return { ok: false, error: 'independent AX verification failed: Workflow Studio absent from live Orca window' }
+  }
+
+  const errRes = exec('orca', ['computer', 'get-app-state', '--app', 'Orca', '--window-id', windowId, '--query', 'alert', '--no-screenshot', '--json'], {
+    cwd,
+    env: terraEnv,
+    timeout: 15_000
+  })
+  const errTree = String(parseLastJson(errRes.stdout)?.result?.snapshot?.treeText || '')
+  if (errRes.status === 0 && /Giraffe[\s\S]*alert/i.test(errTree)) {
+    return { ok: false, error: 'independent AX verification detected an alert banner inside Giraffe panel' }
+  }
+
+  return { ok: true, skipped: false, note: `terra live UI ok (window ${windowId}, turns=${terraReport.turns ?? 0})` }
+}
+
+export function runVerification({
+  cwd = process.cwd(),
+  env = process.env,
+  platform = process.platform,
+  home = homedir(),
+  exists = existsSync,
+  exec = defaultExec
+} = {}) {
+  const errors = []
+  const notes = []
+
+  const steps = [
+    () => runValidateStep(cwd, exec),
+    () => runPluginTestsStep(cwd, env, exec),
+    () => runChromePanelStep(cwd, env, exec),
+    () => runLiveTerraStep({ cwd, env, platform, home, exists, exec })
+  ]
+
+  for (const runStep of steps) {
+    const outcome = runStep()
+    if (outcome.ok) notes.push(outcome.note)
+    else errors.push(outcome.error)
+  }
+
+  const pass = errors.length === 0
+  const summary = pass
+    ? `All verification checks passed: ${notes.join('; ')}.`
+    : `Verification failed (${errors.length} error${errors.length === 1 ? '' : 's'}): ${notes.length ? notes.join('; ') + '; ' : ''}${errors[0]}`
+
+  return { pass, summary, errors }
+}
+
+if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+  try {
+    const result = runVerification()
+    process.stdout.write(JSON.stringify(result) + '\n')
+    process.exit(0)
+  } catch (error) {
+    const fallback = {
+      pass: false,
+      summary: `Skydive UI verifier crashed: ${sanitizeText(error?.message || error)}`,
+      errors: [sanitizeText(error?.message || error)]
+    }
+    process.stdout.write(JSON.stringify(fallback) + '\n')
+    process.exit(1)
+  }
+}

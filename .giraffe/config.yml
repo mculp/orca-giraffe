@@ -1,0 +1,73 @@
+# Giraffe configuration for mculp/orca-giraffe (bootstrapped via `giraffe init`)
+# Defaults: repo=.., runs_dir=.giraffe/runs, store=local
+github_repo: mculp/orca-giraffe
+base: origin/main
+pr_base: main
+branch_prefix: "giraffe/"
+pr_draft: false
+runner: claude
+model: sonnet
+models:
+  triage: haiku
+  investigate: sonnet
+  reproduce: sonnet
+  plan: sonnet
+  build: sonnet
+  review: sonnet
+  audit: sonnet
+  spec_audit: sonnet
+  pr_body: haiku
+  bot_feedback: sonnet
+call_budget_usd: 2.0
+run_budget_usd: 10.0
+max_turns: 35
+max_build_attempts: 4
+check_timeout: 240
+poll_seconds: 15
+wait_timeout: 900
+sandbox_checks: false
+bot_reviewers:
+  - devin-ai-integration[bot]
+bot_review_timeout: 210
+bot_review_timeout_action: "continue"
+checks:
+  - ["orca", "plugin", "validate", "."]
+  - ["bash", "tests/workflow_activity_test.sh"]
+  - ["env", "LC_ALL=C", "LANG=C", "orca", "plugin", "test", ".", "--json"]
+workflow_checks:
+  "Orca plugin validate": ["orca", "plugin", "validate", "."]
+  "Node unit and E2E tests": ["bash", "tests/workflow_activity_test.sh"]
+  "Orca plugin test suite": ["env", "LC_ALL=C", "LANG=C", "orca", "plugin", "test", ".", "--json"]
+spec_command: ["node", "--test", "{spec}"]
+instructions:
+  - "../README.md"
+workflow_tools:
+  "Skydive UI verify":
+    version: "1.0.0"
+    role: "check"
+    argv: ["node", "scripts/skydive-ui-verify.mjs"]
+    inputs: []
+    outputs: ["pass", "summary", "errors"]
+    capabilities:
+      network: true
+      writes: false
+    limits:
+      timeout_seconds: 240
+      max_output_bytes: 65536
+workflow:
+  name: Orca Giraffe
+  finish: DONE
+  settings:
+    DESC-SYNC:
+      attach_proof: true
+      evidence_sources:
+      - verification
+      - validation
+  nodes:
+  - id: w-0b9b0e9c-5b82-48fe-9ee3-427a8237f649
+    kind: tool
+    name: Skydive UI verify
+    before: PUBLISH
+    after: []
+    tool: Skydive UI verify
+    inputs: {}
