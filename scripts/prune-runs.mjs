@@ -371,7 +371,7 @@ export function planPrune(options = {}) {
   return { mode: opts.apply ? 'apply' : 'dry-run', runsDir, items }
 }
 
-export function applyPrune(plan, options = {}) {
+export function applyPrune(plan, options = {}, compaction = null) {
   const opts = { ...parseArgs([]), ...options }
   const repos = new Set()
   let removed = 0
@@ -395,16 +395,16 @@ export function applyPrune(plan, options = {}) {
       for (const repo of repos) { try { git(['worktree', 'prune'], repo) } catch { /* best effort */ } }
     }
   }
-  return buildReport(plan)
+  return buildReport(plan, compaction)
 }
 
-export function buildReport(plan) {
+export function buildReport(plan, compaction = null) {
   const runs = plan.items.map(i => ({
     run_id: sanitizeText(i.run_id), status: i.status === null ? null : sanitizeText(i.status), created_at: i.created_at === null ? null : sanitizeText(i.created_at),
     action: i.action, reason: i.reason ? sanitizeText(i.reason) : null, bytes: i.bytes
   }))
   const sum = acts => plan.items.filter(i => acts.includes(i.action)).reduce((n, i) => n + i.bytes, 0)
-  return {
+  const report = {
     mode: plan.mode,
     totals: {
       considered: runs.length,
@@ -415,19 +415,50 @@ export function buildReport(plan) {
     },
     runs
   }
+  if (compaction) report.state_compaction = buildCompactionReport(compaction)
+  return report
+}
+
+function buildCompactionReport(compaction) {
+  const items = compaction.items
+  const active = items.filter(i => i.action === 'candidate' || i.action === 'compacted')
+  const total = (list, key) => list.reduce((n, i) => n + i[key], 0)
+  return {
+    totals: {
+      considered: items.length,
+      compacted_or_candidates: active.length,
+      skipped: items.filter(i => i.action === 'skipped').length,
+      bytes_before: total(active, 'bytes_before'),
+      bytes_after: total(active, 'bytes_after'),
+      reclaimable_bytes: total(active, 'bytes_saved'),
+      reclaimed_bytes: total(items.filter(i => i.action === 'compacted'), 'bytes_saved')
+    },
+    runs: items.map(i => ({
+      run_id: sanitizeText(i.run_id), status: i.status === null ? null : sanitizeText(i.status), action: i.action,
+      reason: i.reason ? sanitizeText(i.reason) : null, bytes_before: i.bytes_before, bytes_after: i.bytes_after,
+      bytes_saved: i.bytes_saved, line_count: i.line_count
+    }))
+  }
 }
 
 export function formatReport(report) {
   const lines = report.runs.map(r => `${r.run_id}: ${r.action}${r.reason ? ` (${r.reason})` : ''}${r.status ? ` [${r.status}]` : ''} ${r.bytes} bytes`)
   const t = report.totals
   lines.push(`${report.mode}: considered ${t.considered}, ${t.pruned_or_candidates} ${report.mode === 'apply' ? 'pruned' : 'candidates'}, skipped ${t.skipped}, reclaimable ${t.reclaimable_bytes} bytes, reclaimed ${t.reclaimed_bytes} bytes`)
+  const c = report.state_compaction
+  if (c) {
+    const ct = c.totals
+    lines.push(`state compaction: considered ${ct.considered}, ${ct.compacted_or_candidates} ${report.mode === 'apply' ? 'compacted' : 'candidates'}, skipped ${ct.skipped}, ${report.mode === 'apply' ? `saved ${ct.reclaimed_bytes}` : `reclaimable ${ct.reclaimable_bytes}`} bytes`)
+  }
   return lines.join('\n')
 }
 
 export function main(argv, out = process.stdout, err = process.stderr) {
   try {
     const opts = parseArgs(argv)
-    const report = applyPrune(planPrune(opts), opts)
+    const prunePlan = planPrune(opts)
+    const compaction = opts.compactState ? applyCompaction(planCompaction(opts), opts) : null
+    const report = applyPrune(prunePlan, opts, compaction)
     out.write(opts.json ? `${JSON.stringify(report, null, 2)}\n` : `${formatReport(report)}\n`)
     return 0
   } catch (e) {
