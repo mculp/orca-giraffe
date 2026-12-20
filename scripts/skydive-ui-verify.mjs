@@ -110,8 +110,10 @@ export function runLiveTerraStep({
   platform = process.platform,
   home = homedir(),
   exists = existsSync,
-  exec = defaultExec
+  exec = defaultExec,
+  skipTerra = false
 }) {
+  if (skipTerra) return { ok: true, skipped: true, note: 'terra skipped (--skip-terra)' }
   if (env.GIRAFFE_SKIP_TERRA === '1') return { ok: true, skipped: true, note: 'terra skipped (GIRAFFE_SKIP_TERRA=1)' }
   if (platform !== 'darwin') return { ok: true, skipped: true, note: `terra skipped (${platform})` }
 
@@ -193,28 +195,56 @@ export function runLiveTerraStep({
   return { ok: true, skipped: false, note: `terra live UI ok (window ${windowId}, turns=${terraReport.turns ?? 0})` }
 }
 
-export function runVerification({
+export function parseArgs(argv = []) {
+  const args = new Set(argv)
+  return {
+    skipTerra: args.has('--skip-terra'),
+    diagnostics: args.has('--diagnostics') || args.has('--json-diagnostics')
+  }
+}
+
+function withTiming(note, ms) {
+  if (typeof note !== 'string') return note
+  return note.endsWith(')') ? `${note.slice(0, -1)}, ${ms}ms)` : `${note} (${ms}ms)`
+}
+
+export function runVerificationDetailed({
   cwd = process.cwd(),
   env = process.env,
   platform = process.platform,
   home = homedir(),
   exists = existsSync,
-  exec = defaultExec
+  exec = defaultExec,
+  clock = () => Date.now(),
+  skipTerra = false
 } = {}) {
   const errors = []
   const notes = []
+  const checks = []
 
   const steps = [
-    () => runValidateStep(cwd, exec),
-    () => runPluginTestsStep(cwd, env, exec),
-    () => runChromePanelStep(cwd, env, exec),
-    () => runLiveTerraStep({ cwd, env, platform, home, exists, exec })
+    ['validate', () => runValidateStep(cwd, exec)],
+    ['plugin_tests', () => runPluginTestsStep(cwd, env, exec)],
+    ['chrome_panel', () => runChromePanelStep(cwd, env, exec)],
+    ['terra_live_ui', () => runLiveTerraStep({ cwd, env, platform, home, exists, exec, skipTerra }) ]
   ]
 
-  for (const runStep of steps) {
-    const outcome = runStep()
-    if (outcome.ok) notes.push(outcome.note)
-    else errors.push(outcome.error)
+  for (const [name, runStep] of steps) {
+    const started = clock()
+    let outcome
+    try {
+      outcome = runStep()
+    } catch (error) {
+      outcome = { ok: false, error: `${name} crashed: ${sanitizeText(error?.message || error)}` }
+    }
+    const ms = Math.max(0, Math.round(clock() - started))
+    if (outcome.ok) {
+      notes.push(outcome.skipped ? outcome.note : withTiming(outcome.note, ms))
+      checks.push({ name, status: outcome.skipped ? 'skipped' : 'ok', ms })
+    } else {
+      errors.push(outcome.error)
+      checks.push({ name, status: 'failed', ms })
+    }
   }
 
   const pass = errors.length === 0
@@ -222,12 +252,24 @@ export function runVerification({
     ? `All verification checks passed: ${notes.join('; ')}.`
     : `Verification failed (${errors.length} error${errors.length === 1 ? '' : 's'}): ${notes.length ? notes.join('; ') + '; ' : ''}${errors[0]}`
 
-  return { pass, summary, errors }
+  return { result: { pass, summary, errors }, checks }
+}
+
+export function runVerification(options = {}) {
+  return runVerificationDetailed(options).result
+}
+
+export function formatDiagnostics(checks) {
+  return JSON.stringify({
+    diagnostics: checks.map(c => ({ name: sanitizeText(c.name), status: sanitizeText(c.status), ms: c.ms }))
+  })
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   try {
-    const result = runVerification()
+    const opts = parseArgs(process.argv.slice(2))
+    const { result, checks } = runVerificationDetailed({ skipTerra: opts.skipTerra })
+    if (opts.diagnostics) process.stderr.write(formatDiagnostics(checks) + '\n')
     process.stdout.write(JSON.stringify(result) + '\n')
     process.exit(0)
   } catch (error) {

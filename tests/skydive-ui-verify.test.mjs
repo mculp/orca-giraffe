@@ -7,6 +7,9 @@ import {
   runChromePanelStep,
   runLiveTerraStep,
   runVerification,
+  runVerificationDetailed,
+  parseArgs,
+  formatDiagnostics,
   sanitizeText
 } from '../scripts/skydive-ui-verify.mjs'
 
@@ -53,12 +56,13 @@ test('runVerification emits exact Giraffe ToolNode 3-key schema and skips Terra 
     if (cmd === 'bash' && args[0] === 'tests/orca_panel_test.sh') return { status: 0, stdout: 'ok', stderr: '' }
     throw new Error(`Unexpected command: ${cmd} ${args.join(' ')}`)
   }
-  const result = runVerification({ cwd: '/repo', env: { GIRAFFE_SKIP_TERRA: '1' }, platform: 'darwin', exec })
+  const result = runVerification({ cwd: '/repo', env: { GIRAFFE_SKIP_TERRA: '1' }, platform: 'darwin', exec, clock: (() => { let n = 0; return () => (n++ % 2 === 0 ? 0 : 5) })() })
   assert.deepEqual(Object.keys(result).sort(), ['errors', 'pass', 'summary'])
   assert.equal(result.pass, true)
   assert.deepEqual(result.errors, [])
   assert.match(result.summary, /validate ok/)
-  assert.match(result.summary, /plugin tests ok \(2 files\)/)
+  assert.match(result.summary, /plugin tests ok \(2 files, 5ms\)/)
+  assert.match(result.summary, /validate ok \(5ms\)/)
   assert.match(result.summary, /chrome panel ok/)
   assert.match(result.summary, /terra skipped/)
 })
@@ -110,4 +114,46 @@ test('runVerification fails closed when any step fails', () => {
   assert.equal(result.pass, false)
   assert.equal(result.errors.length, 1)
   assert.match(result.errors[0], /orca plugin validate failed/)
+})
+
+const okExec = (cmd, args) => {
+  if (cmd === 'orca' && args[1] === 'validate') return { status: 0, stdout: JSON.stringify({ ok: true, result: { valid: true } }), stderr: '' }
+  if (cmd === 'orca' && args[1] === 'test') return { status: 0, stdout: JSON.stringify({ ok: true, result: { code: 0, files: [] } }), stderr: '' }
+  if (cmd === 'bash') return { status: 0, stdout: 'ok', stderr: '' }
+  throw new Error('unexpected')
+}
+
+test('parseArgs accepts --skip-terra and both diagnostics aliases', () => {
+  assert.deepEqual(parseArgs([]), { skipTerra: false, diagnostics: false })
+  assert.equal(parseArgs(['--skip-terra']).skipTerra, true)
+  assert.equal(parseArgs(['--diagnostics']).diagnostics, true)
+  assert.equal(parseArgs(['--json-diagnostics']).diagnostics, true)
+})
+
+test('skipTerra skips the live check with a note naming the flag and still passes', () => {
+  const result = runVerification({ cwd: '/repo', env: {}, platform: 'darwin', exec: okExec, skipTerra: true })
+  assert.equal(result.pass, true)
+  assert.match(result.summary, /terra skipped \(--skip-terra\)/)
+})
+
+test('formatDiagnostics reports name/status/ms with sanitized strings', () => {
+  const { checks } = runVerificationDetailed({ cwd: '/repo', env: { GIRAFFE_SKIP_TERRA: '1' }, exec: okExec })
+  const report = JSON.parse(formatDiagnostics([...checks, { name: '/Users/someone/x', status: 'failed', ms: 1 }]))
+  assert.equal(report.diagnostics.length, 5)
+  assert.deepEqual(Object.keys(report.diagnostics[0]), ['name', 'status', 'ms'])
+  assert.equal(report.diagnostics[4].name, '<path>')
+})
+
+test('CLI keeps stdout to 3 keys, diagnostics on stderr only, exit 0 on failure', async () => {
+  const { spawnSync } = await import('node:child_process')
+  const script = new URL('../scripts/skydive-ui-verify.mjs', import.meta.url).pathname
+  const r = spawnSync(process.execPath, [script, '--skip-terra', '--json-diagnostics'], {
+    encoding: 'utf8', env: { ...process.env, PATH: '/nonexistent' }
+  })
+  assert.equal(r.status, 0)
+  const out = JSON.parse(r.stdout)
+  assert.deepEqual(Object.keys(out).sort(), ['errors', 'pass', 'summary'])
+  assert.equal(out.pass, false)
+  assert.equal(JSON.parse(r.stderr.trim().split('\n').pop()).diagnostics.length, 4)
+  assert.doesNotMatch(r.stdout, /diagnostics/)
 })
