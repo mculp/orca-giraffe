@@ -8,7 +8,7 @@ import { homedir } from 'node:os'
 import { readdirSync, lstatSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { existsSync, readFileSync, utimesSync } from 'node:fs'
-import { planPrune, applyPrune, parseArgs, scanRuns, main, resolveRunsDir, sanitizeText, PruneError } from '../scripts/prune-runs.mjs'
+import { planCompaction, planPrune, applyPrune, parseArgs, scanRuns, main, resolveRunsDir, sanitizeText, PruneError } from '../scripts/prune-runs.mjs'
 
 function fixture() {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'prune-')))
@@ -452,4 +452,47 @@ test('dry run does not write git metadata (index stays byte-identical)', { skip:
   const r = run(runs, [])
   assert.equal(byId(r).d1.action, 'candidate')
   assert.deepEqual(meta(), before)
+})
+
+test('planCompaction plans terminal runs independent of worktrees', () => {
+  const { runs } = fixture()
+  const snap = (status, extra = {}) => `${JSON.stringify({ status: 'running' })}\n\n${JSON.stringify({ status, ...extra })}\n`
+  addRun(runs, 'old', snap('delivered', { created_at: '2024-01-01T00:00:00Z' }), { worktree: false })
+  addRun(runs, 'new', snap('cancelled', { created_at: '2024-02-01T00:00:00Z' }), { worktree: false })
+  addRun(runs, 'one', `${JSON.stringify({ status: 'delivered' })}\n`)
+  addRun(runs, 'run', snap('running'))
+  addRun(runs, 'wait', snap('waiting_for_approval'))
+  addRun(runs, 'bad', `${JSON.stringify({ status: 'delivered' })}\n{"status":"deliv`)
+  addRun(runs, 'empty', '\n')
+  addRun(runs, 'arr', '{}\n[1]\n')
+  addRun(runs, 'fail', snap('failed'))
+  addRun(runs, 'rev', snap('delivered', { workflow_revision: { revision: 2, parent_revision_id: 'x' } }))
+  addRun(runs, 'rev1', snap('delivered', { workflow_revision: { revision: 1, parent_revision_id: null } }))
+  const by = plan => Object.fromEntries(plan.items.map(i => [i.run_id, i]))
+  let p = by(planCompaction({ runsDir: runs }))
+  const finalNew = JSON.stringify({ status: 'cancelled', created_at: '2024-02-01T00:00:00Z' })
+  assert.equal(p.new.action, 'candidate')
+  assert.equal(p.new.reason, null)
+  assert.equal(p.new.line_count, 2)
+  assert.equal(p.new.bytes_after, finalNew.length + 1)
+  assert.equal(p.new.bytes_saved, p.new.bytes_before - p.new.bytes_after)
+  assert.equal(p.new.finalLine, finalNew)
+  assert.equal(p.old.action, 'candidate')
+  assert.equal(p.one.reason, 'already compact')
+  assert.equal(p.run.action, 'skipped')
+  assert.equal(p.wait.action, 'skipped')
+  assert.equal(p.bad.reason, 'malformed final line')
+  assert.equal(p.bad.finalLine, null)
+  assert.equal(p.empty.reason, 'empty state')
+  assert.equal(p.arr.reason, 'final line not an object')
+  assert.match(p.fail.reason, /not eligible/)
+  assert.equal(p.rev.reason, 'workflow revision history needed')
+  assert.equal(p.rev1.action, 'candidate')
+  assert.equal(by(planCompaction({ runsDir: runs, includeFailed: true })).fail.action, 'candidate')
+  p = by(planCompaction({ runsDir: runs, keepLatest: 1 }))
+  // 'rev1' and 'one' have no created_at so rank by mtime (newest); the oldest-dated runs stay candidates
+  const kept = Object.values(p).filter(i => i.reason === 'kept by --keep-latest')
+  assert.equal(kept.length, 1)
+  assert.equal(kept[0].action, 'skipped')
+  assert.equal(p.old.action, 'candidate')
 })

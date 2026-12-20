@@ -164,7 +164,79 @@ export function scanRuns(runsDirInput, { includeFailed = false } = {}) {
   return { runsDir: runsReal, runs }
 }
 
-const GIT_PREFIX = ['-c', 'core.hooksPath=/dev/null']
+const compareCompaction = (a, b) =>
+  (b.time - a.time) || (b.mtimeMs - a.mtimeMs) || (a.run_id < b.run_id ? 1 : a.run_id > b.run_id ? -1 : 0)
+
+function needsRevisionHistory(record) {
+  const rev = record.workflow_revision
+  if (rev === null || typeof rev !== 'object' || Array.isArray(rev)) return false
+  if (rev.parent_revision_id !== undefined && rev.parent_revision_id !== null) return true
+  return typeof rev.revision === 'number' && rev.revision > 1
+}
+
+// Inspect one run.state.jsonl. Only the final non-empty line is parsed.
+function inspectState(stateFile, eligible) {
+  let buf
+  try { buf = readFileSync(stateFile) } catch { return { reason: 'unreadable state' } }
+  const lines = buf.toString('utf8').split('\n').filter(l => l.trim())
+  if (lines.length === 0) return { reason: 'empty state' }
+  const finalLine = lines.at(-1)
+  let record
+  try { record = JSON.parse(finalLine) } catch { return { reason: 'malformed final line' } }
+  if (record === null || typeof record !== 'object' || Array.isArray(record)) return { reason: 'final line not an object' }
+  if (typeof record.status !== 'string') return { reason: 'missing status' }
+  const base = { record, status: record.status, bytesBefore: buf.length, lineCount: lines.length, finalLine }
+  if (!eligible.has(record.status)) return { ...base, reason: `status ${sanitizeText(record.status)} not eligible` }
+  if (lines.length === 1) return { ...base, reason: 'already compact', ranked: true }
+  if (needsRevisionHistory(record)) return { ...base, reason: 'workflow revision history needed' }
+  return { ...base, ranked: true }
+}
+
+// Plan state compaction; independent of worktree presence.
+export function planCompaction(options = {}) {
+  const opts = { ...parseArgs([]), ...options }
+  const runsInput = resolveRunsDir(opts, opts.cwd || process.cwd())
+  let st
+  try { st = lstatSync(runsInput) } catch { fail('Runs directory not found') }
+  if (st.isSymbolicLink()) fail('Refusing symlinked runs directory')
+  if (!st.isDirectory()) fail('Runs path is not a directory')
+  const runsReal = realpathSync(runsInput)
+  const eligible = new Set(['delivered', 'cancelled'])
+  if (opts.includeFailed) eligible.add('failed')
+  const items = []
+  for (const name of readdirSync(runsReal).sort()) {
+    if (name.startsWith('.') || name === 'restored') continue
+    const runDir = join(runsReal, name)
+    let rst
+    try { rst = lstatSync(runDir) } catch { continue }
+    if (rst.isSymbolicLink() || !rst.isDirectory()) continue
+    const stateFile = join(runDir, 'run.state.jsonl')
+    if (!isFile(join(runDir, 'run.jsonl')) || !isFile(stateFile)) continue
+    const info = inspectState(stateFile, eligible)
+    const created = typeof info.record?.created_at === 'string' ? Date.parse(info.record.created_at) : NaN
+    items.push({
+      run_id: name, status: info.status ?? null, action: info.reason && !info.ranked ? 'skipped' : 'candidate',
+      reason: info.reason ?? null, bytes_before: info.bytesBefore ?? 0, bytes_after: 0, bytes_saved: 0,
+      line_count: info.lineCount ?? 0, time: Number.isFinite(created) ? created : rst.mtimeMs,
+      created_at: typeof info.record?.created_at === 'string' ? info.record.created_at : null,
+      mtimeMs: rst.mtimeMs, runDir, stateFile, finalLine: info.finalLine ?? null, ranked: Boolean(info.ranked)
+    })
+    const item = items.at(-1)
+    if (item.reason === 'already compact') item.action = 'skipped'
+    if (item.action === 'candidate') {
+      item.bytes_after = Buffer.byteLength(item.finalLine) + 1
+      item.bytes_saved = item.bytes_before - item.bytes_after
+    }
+  }
+  items.filter(i => i.ranked).sort(compareCompaction).forEach((item, idx) => {
+    if (idx < opts.keepLatest && item.action === 'candidate') {
+      item.action = 'skipped'; item.reason = 'kept by --keep-latest'; item.bytes_after = 0; item.bytes_saved = 0
+    }
+  })
+  return { runsDir: runsReal, items }
+}
+
+const GIT_PREFIX =['-c', 'core.hooksPath=/dev/null']
 
 function gitEnv() {
   const env = { GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '0', LC_ALL: 'C' }
