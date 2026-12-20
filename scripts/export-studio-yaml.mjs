@@ -14,7 +14,8 @@ const USAGE = `Usage: export-studio-yaml.mjs [--store <file> | --runs-dir <dir>]
   --runs-dir <dir>   Read <dir>/.workflows/*.json
   --id / --name      Select a saved workflow when several exist
   --write            Update the workflow: section of the config (default .giraffe/config.yml)
-  --config <path>    Config file to update with --write`
+  --config <path>    Config file to update with --write
+  --local-edits-only Allow --write for a template that extends a parent (inherited parts are not exported)`
 
 export class ExportError extends Error {}
 
@@ -184,16 +185,29 @@ export function selectTemplate(templates, { id, name } = {}) {
 }
 
 export function exportStudioWorkflow(options = {}) {
-  const { write = false, config = '.giraffe/config.yml' } = options
+  const { write = false, config = '.giraffe/config.yml', localEditsOnly = false } = options
   const chosen = selectTemplate(loadTemplates(options), options)
   const yaml = renderWorkflowYaml(extractCanonicalPolicy(chosen.form))
-  if (!write) return { yaml, id: chosen.id, written: false }
+  const warnings = []
+  if (chosen.form.project_mode) {
+    const msg = `Saved workflow "${chosen.id}" uses project mode "${chosen.form.project_mode}", which repository YAML cannot represent`
+    if (write) fail(`${msg}; refusing to write. Keep it in Workflow Studio`)
+    warnings.push(`${msg}; the printed YAML omits it`)
+  }
+  if (chosen.form.parent) {
+    const msg = `Saved workflow "${chosen.id}" extends "${chosen.form.parent}", so the YAML holds only its own edits, not inherited nodes, settings or checks`
+    if (write && !localEditsOnly) {
+      fail(`${msg}. Writing it as the repository workflow would drop inherited checks or duplicate nodes; refusing. Pass --local-edits-only to write anyway`)
+    }
+    warnings.push(msg)
+  }
+  if (!write) return { yaml, id: chosen.id, written: false, warnings }
   const target = resolve(config)
   const existing = existsSync(target) ? readFileSync(target, 'utf8') : ''
   const next = upsertWorkflowYaml(existing, yaml)
   mkdirSync(dirname(target), { recursive: true })
   if (next !== existing || !existsSync(target)) writeFileSync(target, next)
-  return { yaml, id: chosen.id, written: true, config }
+  return { yaml, id: chosen.id, written: true, config, warnings }
 }
 
 export function parseArgs(argv) {
@@ -202,6 +216,7 @@ export function parseArgs(argv) {
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]
     if (arg === '--write') opts.write = true
+    else if (arg === '--local-edits-only') opts.localEditsOnly = true
     else if (arg === '--help' || arg === '-h') opts.help = true
     else if (valued[arg]) {
       const v = argv[++i]
@@ -217,6 +232,7 @@ export function main(argv = process.argv.slice(2), out = process.stdout, err = p
     const opts = parseArgs(argv)
     if (opts.help) { out.write(`${USAGE}\n`); return 0 }
     const result = exportStudioWorkflow(opts)
+    for (const w of result.warnings) err.write(`warning: ${sanitizeText(w)}\n`)
     if (result.written) err.write(`Wrote workflow "${result.id}" to ${sanitizeText(basename(opts.config))}\n`)
     else out.write(result.yaml)
     return 0

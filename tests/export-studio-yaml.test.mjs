@@ -239,16 +239,32 @@ test('print mode leaves an existing config byte-identical and errors carry no ho
   rmSync(dir, { recursive: true })
 })
 
-test('--write works for default-parent templates and ignores project_mode', () => {
+test('--write refuses templates that extend a parent unless --local-edits-only', () => {
   const dir = tmp()
   const config = join(dir, 'c.yml')
-  const store = writeStore(dir, lib(form({ project_mode: 'prototype' })))
-  const res = exportStudioWorkflow({ store, write: true, config })
+  const store = writeStore(dir, lib(form()))
+  assert.throws(() => exportStudioWorkflow({ store, write: true, config }), /extends "default".*--local-edits-only/)
+  assert.equal(existsSync(config), false)
+  const res = exportStudioWorkflow({ store, write: true, config, localEditsOnly: true })
   assert.equal(res.written, true)
+  assert.match(res.warnings[0], /inherited/)
   const text = readFileSync(config, 'utf8')
-  assert.match(text, /^workflow:/m)
-  assert.ok(!text.includes('project_mode'))
-  assert.equal(exportStudioWorkflow({ store, write: true, config }).written, true)
+  assert.equal(exportStudioWorkflow({ store, write: true, config, localEditsOnly: true }).written, true)
   assert.equal(readFileSync(config, 'utf8'), text)
+  assert.match(exportStudioWorkflow({ store }).warnings[0], /inherited/)
+  rmSync(dir, { recursive: true })
+})
+
+test('project_mode templates cannot be written, and printing warns', () => {
+  const dir = tmp()
+  const config = join(dir, 'c.yml')
+  for (const mode of ['prototype', 'stack']) {
+    const store = writeStore(dir, lib(form({ parent: null, project_mode: mode })))
+    assert.throws(() => exportStudioWorkflow({ store, write: true, config, localEditsOnly: true }), /project mode/)
+    assert.equal(existsSync(config), false)
+    const printed = exportStudioWorkflow({ store })
+    assert.match(printed.warnings[0], /project mode/)
+    assert.ok(!printed.yaml.includes('project_mode'))
+  }
   rmSync(dir, { recursive: true })
 })
