@@ -181,6 +181,24 @@ test('runLiveTerraStep fails closed on an error banner even when Terra reports f
   assert.match(studioOnly.error, /error banner in the Giraffe Workflow Studio/)
 })
 
+test('runLiveTerraStep fails closed when banner AX queries error out', () => {
+  for (const phase of ['Run Inspector', 'Workflow Studio']) {
+    const calls = []
+    const base = liveExec({ axTree: healthyAx, calls })
+    const outcome = runLive((cmd, args, opts) => {
+      const executes = calls.filter(c => c.includes('--execute')).length
+      const inPhase = phase === 'Run Inspector' ? executes < 2 : executes >= 2
+      if (inPhase && cmd === 'orca' && args[1] === 'get-app-state' && ['Something went wrong', 'Giraffe returned an unexpected response', 'alert'].includes(args[args.indexOf('--query') + 1])) {
+        calls.push([cmd, ...args])
+        return { status: 1, stdout: '', stderr: 'ax failed' }
+      }
+      return base(cmd, args, opts)
+    })
+    assert.equal(outcome.ok, false, phase)
+    assert.match(outcome.error, new RegExp(`independent AX banner check unavailable for the Giraffe ${phase}`))
+  }
+})
+
 test('runLiveTerraStep ignores a harmless word containing alert', () => {
   const outcome = runLive(liveExec({ axTree: q => (q === 'alert' ? '2 text Alerts digest' : healthyAx(q)) }))
   assert.equal(outcome.ok, true)

@@ -162,6 +162,13 @@ export function runLiveTerraStep({
     })
     return { ok: res.status === 0, tree: String(parseLastJson(res.stdout)?.result?.snapshot?.treeText || '') }
   }
+  // Fails closed: an AX query that errors cannot confirm the view is banner-free.
+  const bannerError = view => {
+    const results = BANNER_QUERIES.map(q => axTree(q))
+    if (results.some(r => !r.ok)) return `independent AX banner check unavailable for the Giraffe ${view}`
+    if (results.some(r => BANNER_RE.test(r.tree))) return `independent AX verification detected an error banner in the Giraffe ${view}`
+    return null
+  }
   const terra = (label, prompt) => {
     const res = exec(
       skydiveBin,
@@ -202,10 +209,8 @@ export function runLiveTerraStep({
   if (missingControls.length) {
     return { ok: false, error: `independent AX verification failed: Run Inspector controls missing or inactive (${missingControls.join(', ')})` }
   }
-  const inspectorBanner = BANNER_QUERIES.map(q => axTree(q)).find(r => r.ok && BANNER_RE.test(r.tree))
-  if (inspectorBanner) {
-    return { ok: false, error: 'independent AX verification detected an error banner in the Giraffe Run Inspector' }
-  }
+  const inspectorBannerError = bannerError('Run Inspector')
+  if (inspectorBannerError) return { ok: false, error: inspectorBannerError }
 
   // View 2: Workflow Studio.
   const studioRun = terra('Workflow Studio', [
@@ -225,10 +230,8 @@ export function runLiveTerraStep({
   if (!stepControls.ok || !STUDIO_STEP_RE.test(stepControls.tree)) {
     return { ok: false, error: 'independent AX verification failed: Workflow Studio view not shown (step controls missing)' }
   }
-  const studioBanner = BANNER_QUERIES.map(q => axTree(q)).find(r => r.ok && BANNER_RE.test(r.tree))
-  if (studioBanner) {
-    return { ok: false, error: 'independent AX verification detected an error banner in the Giraffe Workflow Studio' }
-  }
+  const studioBannerError = bannerError('Workflow Studio')
+  if (studioBannerError) return { ok: false, error: studioBannerError }
 
   return { ok: true, skipped: false, note: `terra live UI ok (window ${windowId}, turns=${turns})` }
 }
