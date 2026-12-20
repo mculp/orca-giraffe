@@ -66,6 +66,14 @@ function unquote(raw) {
   return v
 }
 
+// Strip a trailing ` # comment` only when no quote precedes it (so the '#' cannot sit inside a quoted scalar).
+function stripPlainComment(line) {
+  const m = line.match(/\s#/)
+  if (!m) return line
+  const head = line.slice(0, m.index)
+  return /["']/.test(head) ? line : head
+}
+
 function configRunsDir(configPath) {
   const path = resolve(configPath)
   let text
@@ -83,7 +91,7 @@ function configRunsDir(configPath) {
     if (m) {
       value = unquote(m[2])
       if (!value || /^[|>&*{[!]/.test(value)) fail('Unsupported runs_dir syntax in config; use --runs-dir')
-    } else if (body.includes('runs_dir')) {
+    } else if (body.split('\n').map(stripPlainComment).join('\n').includes('runs_dir')) {
       // Comment boundaries inside quoted/flow YAML cannot be established reliably; refuse.
       fail('Unsupported runs_dir syntax in config; use --runs-dir')
     }
