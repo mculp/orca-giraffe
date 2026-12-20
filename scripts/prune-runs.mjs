@@ -81,7 +81,7 @@ function configRunsDir(configPath) {
     const m = text.match(/^runs_dir:[ \t]*(.*)$/m)
     if (m) value = unquote(m[1])
   }
-  if (value) return isAbsolute(value) ? value : resolve(root, value)
+  if (value) return isAbsolute(value) ? value : resolve(configDir, value)
   return basename(configDir) === '.giraffe' ? join(configDir, 'runs') : join(root, '.giraffe', 'runs')
 }
 
@@ -230,13 +230,13 @@ export function applyPrune(plan, options = {}) {
     for (const item of plan.items) {
       if (item.action !== 'candidate') continue
       if (!pathStillSafe(plan.runsDir, item)) { item.action = 'skipped'; item.reason = 'unsafe path'; item.bytes = 0; continue }
+      if (!opts.force && isDirty(item.worktree)) { item.action = 'skipped'; item.reason = 'uncommitted changes'; item.bytes = 0; continue }
       const repo = mainRepoOf(item.worktree)
       if (repo) repos.add(repo)
       let done = false
       if (repo) {
-        try { git(['worktree', 'remove', ...(opts.force ? ['--force'] : []), item.worktree], repo); done = true } catch { /* fall back */ }
-      }
-      if (!done) {
+        try { git(['worktree', 'remove', ...(opts.force ? ['--force'] : []), item.worktree], repo); done = true } catch { /* registered: never fall back */ }
+      } else {
         if (!pathStillSafe(plan.runsDir, item)) { item.action = 'skipped'; item.reason = 'unsafe path'; item.bytes = 0; continue }
         try { rmSync(item.worktree, { recursive: true, force: true }); done = true } catch { /* reported below */ }
       }
