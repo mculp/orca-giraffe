@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
-import { homedir, tmpdir } from 'node:os'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
@@ -30,14 +30,28 @@ const writeStore = (dir, data, file = 'lib.json') => {
   return p
 }
 
+const rubyProbe = spawnSync('ruby', ['-ryaml', '-rjson', '-e', 'print 1'], { encoding: 'utf8' })
+const RUBY_SKIP = rubyProbe.status === 0 ? false : 'ruby with YAML is not available on PATH'
 function rubyYaml(yaml) {
-  const ruby = ['3.4.2', '3.3.6', '4.0.0'].map(v => join(homedir(), '.local/share/mise/installs/ruby', v, 'bin/ruby')).find(existsSync)
-  if (!ruby) return null
-  try {
-    const out = execFileSync(ruby, ['-ryaml', '-rjson', '-e', 'puts JSON.generate(YAML.safe_load($stdin.read))'], { input: yaml, encoding: 'utf8' })
-    return JSON.parse(out)
-  } catch { return null }
+  const out = execFileSync('ruby', ['-ryaml', '-rjson', '-e', 'puts JSON.generate(YAML.safe_load($stdin.read))'], { input: yaml, encoding: 'utf8' })
+  return JSON.parse(out)
 }
+
+test('rendered YAML parses with Ruby YAML.safe_load to the extracted policy', { skip: RUBY_SKIP }, () => {
+  const policy = extractCanonicalPolicy(form())
+  assert.deepEqual(rubyYaml(renderWorkflowYaml(policy)), { workflow: policy })
+  const tricky = { name: 'x', finish: 'y', settings: { k: ['yes', '12', 'null', '#c', ''] }, nodes: [] }
+  assert.deepEqual(rubyYaml(renderWorkflowYaml(tricky)).workflow, tricky)
+})
+
+test('the current .giraffe/config.yml workflow re-renders to equivalent data', { skip: RUBY_SKIP }, () => {
+  const cfgPath = fileURLToPath(new URL('../.giraffe/config.yml', import.meta.url))
+  if (!existsSync(cfgPath)) return
+  const current = rubyYaml(readFileSync(cfgPath, 'utf8')).workflow
+  assert.ok(current, 'config has a workflow section')
+  const policy = extractCanonicalPolicy(current)
+  assert.deepEqual(rubyYaml(renderWorkflowYaml(policy)).workflow, current)
+})
 
 test('extractCanonicalPolicy keeps only the eight keys and omits empty optionals', () => {
   const full = extractCanonicalPolicy(form())
@@ -72,16 +86,12 @@ test('renderWorkflowYaml is deterministic, aligned, and round-trips through a YA
   assert.ok(yaml.endsWith('\n') && !yaml.endsWith('\n\n'))
   assert.ok(yaml.indexOf('  edges:') < yaml.indexOf('  removed:') && yaml.indexOf('  removed:') < yaml.indexOf('  loops:'))
   for (const leaked of ['scope', 'parent', 'layout', 'digest', 'version', 'w1']) assert.ok(!yaml.includes(leaked), leaked)
-  const parsed = rubyYaml(yaml)
-  if (parsed) assert.deepEqual(parsed, { workflow: policy })
 })
 
 test('renderWorkflowYaml quotes strings that YAML would coerce', () => {
   const policy = { name: 'x', finish: 'y', settings: { k: ['yes', '12', 'null', '#c', ''] }, nodes: [] }
   const yaml = renderWorkflowYaml(policy)
   assert.match(yaml, /- "yes"\n.*- "12"\n.*- "null"\n.*- "#c"\n.*- ""/s)
-  const parsed = rubyYaml(yaml)
-  if (parsed) assert.deepEqual(parsed.workflow, policy)
 })
 
 test('upsertWorkflowYaml appends, replaces in the middle, and is idempotent', () => {
@@ -194,4 +204,37 @@ test('CLI prints YAML, writes only with --write, and fails readably without home
 test('script source hardcodes no user paths', () => {
   const src = readFileSync(SCRIPT, 'utf8')
   assert.ok(!/\/Users\/[a-z]/i.test(src.replace('(?:Users|home', '')))
+})
+
+test('rendering is byte-for-byte deterministic regardless of input key order', () => {
+  const a = renderWorkflowYaml(extractCanonicalPolicy(form()))
+  const shuffled = Object.fromEntries(Object.entries(form()).reverse())
+  assert.equal(Buffer.compare(Buffer.from(a), Buffer.from(renderWorkflowYaml(extractCanonicalPolicy(shuffled)))), 0)
+})
+
+test('duplicate names are refused without a silent choice', () => {
+  const dir = tmp()
+  const store = writeStore(dir, lib(form({ id: 'a', name: 'Same' }), form({ id: 'b', name: 'Same' })))
+  assert.throws(() => exportStudioWorkflow({ store, name: 'Same' }), /Several saved workflows are named "Same": a, b/)
+  assert.match(exportStudioWorkflow({ store, id: 'b' }).yaml, /name: Same/)
+  rmSync(dir, { recursive: true })
+})
+
+test('replacing a workflow section at the end of the file keeps earlier content exact', () => {
+  const yaml = renderWorkflowYaml(extractCanonicalPolicy(form()))
+  const head = '# c\nkeep: 1\n\n# note\nother:\n  - a\n'
+  const out = upsertWorkflowYaml(`${head}workflow:\n  name: old\n  nodes: []\n`, yaml)
+  assert.equal(out, `${head}${yaml}`)
+  assert.equal(upsertWorkflowYaml(out, yaml), out)
+})
+
+test('print mode leaves an existing config byte-identical and errors carry no home paths', () => {
+  const dir = tmp()
+  const config = join(dir, 'config.yml')
+  writeFileSync(config, '# keep\nx: 1\n')
+  const before = readFileSync(config)
+  exportStudioWorkflow({ store: writeStore(dir, lib(form())), config })
+  assert.equal(Buffer.compare(before, readFileSync(config)), 0)
+  assert.throws(() => exportStudioWorkflow({ store: join(dir, 'missing.json') }), e => !e.message.includes(dir))
+  rmSync(dir, { recursive: true })
 })
