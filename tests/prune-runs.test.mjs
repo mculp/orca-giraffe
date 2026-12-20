@@ -772,3 +772,56 @@ test('compaction works for a run with no worktree directory', () => {
   assert.equal(cById(r).nowt.action, 'compacted')
   assert.equal(stateOf(d), `${finalOf('delivered')}\n`)
 })
+
+// ---- bundled giraffe-rb compatibility ----
+test('bundled giraffe-rb reads a compacted terminal run identically (runs + observe)', async t => {
+  const { discoverRuby } = await import('../bridge.mjs')
+  const ruby = process.env.GIRAFFE_TEST_RUBY || await discoverRuby()
+  if (!ruby) return t.skip('Ruby 3.3+ not available')
+  const root = fileURLToPath(new URL('..', import.meta.url))
+  const gems = ['hana', 'json_schemer', 'regexp_parser', 'simpleidn']
+  const rubylib = [join(root, 'vendor/giraffe-rb/lib'), ...gems.map(g => join(root, 'vendor/gems', g, 'lib'))].join(':')
+  const env = { ...process.env, RUBYLIB: rubylib }
+  for (const k of ['BUNDLE_GEMFILE', 'RUBYOPT', 'GEM_HOME', 'GEM_PATH']) delete env[k]
+  const cli = join(root, 'vendor/giraffe-rb/bin/giraffe')
+  const giraffe = (...args) => {
+    const r = spawnSync(ruby, [cli, ...args], { encoding: 'utf8', env, cwd: root })
+    assert.equal(r.status, 0, r.stderr)
+    return JSON.parse(r.stdout)
+  }
+
+  const { runs } = fixture()
+  const id = '11111111-1111-4111-8111-111111111111'
+  const d = join(runs, id)
+  mkdirSync(d)
+  const base = { version: 1, run_id: id, session: `giraffe-${id}`, config: {}, ticket: { id: 'T-1', title: 'compat' }, questions: [], answers: {}, runtime: {}, created_at: '2025-01-01T00:00:00.000000Z', error: null }
+  const rows = [1, 2, 3].map(revision => ({ ...base, revision, status: 'running' })).concat({ ...base, revision: 4, status: 'delivered' })
+  writeFileSync(join(d, 'run.state.jsonl'), rows.map(r => JSON.stringify(r)).join('\n') + '\n')
+  // Let the bundled engine write a valid event log for the run.
+  const emit = spawnSync(ruby, ['-e', 'require "giraffe"; require "giraffe/local_store"; p, i = ARGV; Giraffe::LocalStore.new(path: p, run_id: i).event_log.emit(p, run_id: i, session: "giraffe-#{i}", payload: {"e" => "run_start", "entry" => "ticket", "ticket" => "T-1"})', join(d, 'run.jsonl'), id], { encoding: 'utf8', env })
+  assert.equal(emit.status, 0, emit.stderr)
+
+  const view = () => {
+    const list = giraffe('runs', '--runs-dir', runs, '--json')
+    const obs = giraffe('observe', id, '--runs-dir', runs)
+    return { row: list.runs.find(r => r.run_id === id), obs }
+  }
+  const before = view()
+  const eventLog = readFileSync(join(d, 'run.jsonl'), 'utf8')
+  assert.equal(readFileSync(join(d, 'run.state.jsonl'), 'utf8').trim().split('\n').length, 4)
+
+  const r = run(runs, ['--compact-state', '--apply'])
+  assert.equal(r.code, 0, r.err)
+  assert.equal(cById(r)[id].action, 'compacted')
+  assert.equal(readFileSync(join(d, 'run.state.jsonl'), 'utf8'), JSON.stringify(rows[3]) + '\n')
+  assert.equal(readFileSync(join(d, 'run.jsonl'), 'utf8'), eventLog)
+
+  const after = view()
+  for (const k of ['run_id', 'status']) assert.equal(after.row[k], before.row[k])
+  assert.equal(after.row.status, 'delivered')
+  const entry = o => o.obs.runs.find(x => x.run_id === id)
+  assert.equal(entry(after).revision, entry(before).revision)
+  assert.equal(entry(after).revision, 4)
+  assert.deepEqual(after.obs.run, before.obs.run)
+  assert.deepEqual(after.obs, before.obs)
+})
