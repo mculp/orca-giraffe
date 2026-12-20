@@ -2,6 +2,18 @@
 // Verify canonical `workflow:` YAML <-> Workflow Studio parity by compiling both
 // through the bundled Giraffe engine and comparing the compiled plans.
 // Zero dependencies; read-only. Ruby runs via argv (no shell); data goes over stdin.
+//
+// Usage: node scripts/verify-workflow-parity.mjs [flags]
+//   --config <path>       Giraffe config holding the canonical `workflow:` block
+//                         (default .giraffe/config.yml).
+//   --studio-file <path>  Workflow Studio JSON: an id-keyed library or one bare
+//                         workflow. Compares the Studio plan with its exported YAML.
+//   --workflow <value>    Select a workflow from the Studio file by id, then name.
+//   --compare-config      With --studio-file, also compare against the config's
+//                         compiled workflow.
+//   --json                Print a JSON report ({ ok, fields, mismatches, ... }).
+// Without --studio-file, the config workflow is compared with a synthesized Studio
+// workflow and its exported-YAML round trip. Exit 0 on parity, 1 on any drift or error.
 import { existsSync, lstatSync, readFileSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { homedir } from 'node:os'
