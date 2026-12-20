@@ -78,7 +78,7 @@ test('resolveRunsDir precedence', () => {
   writeFileSync(join(root, '.giraffe', 'config.yml'), 'runs_dir: "out/r"\n')
   writeFileSync(join(root, 'cfg.json'), JSON.stringify({ runs_dir: 'jr' }))
   assert.equal(resolveRunsDir({ runsDir: '/x/y' }, root), '/x/y')
-  assert.equal(resolveRunsDir({ config: '.giraffe/config.yml' }, root), join(root, '.giraffe', 'out/r'))
+  assert.equal(resolveRunsDir({ config: '.giraffe/config.yml' }, root), join(root, 'out/r'))
   assert.equal(resolveRunsDir({ config: 'cfg.json' }, root), join(root, 'jr'))
   writeFileSync(join(root, '.giraffe', 'config.yaml'), 'name: x\n')
   assert.equal(resolveRunsDir({ config: '.giraffe/config.yaml' }, root), join(root, '.giraffe', 'runs'))

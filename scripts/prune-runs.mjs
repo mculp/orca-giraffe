@@ -81,7 +81,7 @@ function configRunsDir(configPath) {
     const m = text.match(/^runs_dir:[ \t]*(.*)$/m)
     if (m) value = unquote(m[1])
   }
-  if (value) return isAbsolute(value) ? value : resolve(configDir, value)
+  if (value) return isAbsolute(value) ? value : resolve(root, value)
   return basename(configDir) === '.giraffe' ? join(configDir, 'runs') : join(root, '.giraffe', 'runs')
 }
 
