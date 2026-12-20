@@ -27,6 +27,8 @@ check_timeout: 240
 poll_seconds: 15
 wait_timeout: 900
 sandbox_checks: false
+screen_check_paths:
+  - "panel/**"
 bot_reviewers:
   - devin-ai-integration[bot]
 bot_review_timeout: 210
