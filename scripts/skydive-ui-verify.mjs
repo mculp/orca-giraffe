@@ -160,8 +160,12 @@ export function runLiveTerraStep({
       env: terraEnv,
       timeout: 15_000
     })
-    return { ok: res.status === 0, tree: String(parseLastJson(res.stdout)?.result?.snapshot?.treeText || '') }
+    const text = String(parseLastJson(res.stdout)?.result?.snapshot?.treeText || '')
+    // Orca echoes the query in `No elements match "<query>".`; that is an empty result, not evidence.
+    return { ok: res.status === 0, tree: /^\s*No elements match\b/m.test(text) ? '' : text }
   }
+  // Positive checks need a real AX element line carrying the label, never an echoed status line.
+  const hasElement = (tree, re) => axElementLines(tree).some(l => re.test(l))
   // Fails closed: an AX query that errors cannot confirm the view is banner-free.
   const bannerError = view => {
     const results = BANNER_QUERIES.map(q => axTree(q))
@@ -189,6 +193,7 @@ export function runLiveTerraStep({
   const inspectorRun = terra('Run Inspector', [
     scope,
     'If Workflow Studio is open, click its back button to return to the runs view; otherwise click Refresh runs.',
+    'If the Browse runs list is showing, open an existing run from it so the Run Inspector (Workflow, Artifacts, Activity tabs) is displayed.',
     'Verify the Run Inspector shows no error banner and report what it shows.'
   ].join(' '))
   if (inspectorRun.error) return { ok: false, error: inspectorRun.error }
@@ -198,7 +203,7 @@ export function runLiveTerraStep({
   const controlActive = (name, label = name) => {
     const { ok, tree } = axTree(name)
     if (!ok) return false
-    const lines = tree.split('\n').filter(l => l.includes(label))
+    const lines = axElementLines(tree).filter(l => l.includes(label))
     return lines.length > 0 && lines.some(l => !/\b(disabled|not enabled|inactive|dimmed)\b/i.test(l))
   }
   const missingControls = ['Refresh runs', 'New run', 'Workflow Studio'].filter(name => {
@@ -208,6 +213,11 @@ export function runLiveTerraStep({
   })
   if (missingControls.length) {
     return { ok: false, error: `independent AX verification failed: Run Inspector controls missing or inactive (${missingControls.join(', ')})` }
+  }
+  // The run list shares the header controls, so require an Inspector-only tab unless the panel is in setup.
+  const inSetup = controlActive('Connect a workspace') || controlActive('Zero-config setup')
+  if (!inSetup && !controlActive('Activity')) {
+    return { ok: false, error: 'independent AX verification failed: Run Inspector not shown (no run opened; Activity tab missing, run list empty or still in Browse runs)' }
   }
   const inspectorBannerError = bannerError('Run Inspector')
   if (inspectorBannerError) return { ok: false, error: inspectorBannerError }
@@ -222,18 +232,23 @@ export function runLiveTerraStep({
   turns += studioRun.turns
 
   const heading = axTree('Workflow Studio')
-  if (!heading.ok || !heading.tree.includes('Workflow Studio')) {
+  if (!heading.ok || !hasElement(heading.tree, /Workflow Studio/)) {
     return { ok: false, error: 'independent AX verification failed: Workflow Studio heading absent from live Orca window' }
   }
   // The "Workflow Studio" text also appears in the Inspector, so require Studio-only step controls.
   const stepControls = axTree('Insert before')
-  if (!stepControls.ok || !STUDIO_STEP_RE.test(stepControls.tree)) {
+  if (!stepControls.ok || !hasElement(stepControls.tree, STUDIO_STEP_RE)) {
     return { ok: false, error: 'independent AX verification failed: Workflow Studio view not shown (step controls missing)' }
   }
   const studioBannerError = bannerError('Workflow Studio')
   if (studioBannerError) return { ok: false, error: studioBannerError }
 
   return { ok: true, skipped: false, note: `terra live UI ok (window ${windowId}, turns=${turns})` }
+}
+
+// Real AX element lines only; CLI status lines such as `N of M elements match "<query>".` are excluded.
+export function axElementLines(tree) {
+  return String(tree || '').split('\n').filter(l => /^\s*\d+\s+/.test(l) && !/^\s*\d+\s+of\s+\d+\s+elements?\s+match/i.test(l))
 }
 
 // Restrict an AX tree to the Giraffe panel subtree(s): a line mentioning Giraffe plus its more-indented descendants.

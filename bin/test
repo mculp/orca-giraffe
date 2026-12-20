@@ -3,5 +3,9 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 bash tests/workflow_activity_test.sh
-node scripts/run-panel-check.mjs
+if command -v node >/dev/null; then
+  node scripts/run-panel-check.mjs
+else
+  bash tests/orca_panel_test.sh
+fi
 bash tests/orca_test.sh

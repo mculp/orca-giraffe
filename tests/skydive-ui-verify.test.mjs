@@ -84,12 +84,12 @@ function liveExec({ axTree = () => null, terraState = 'finished', calls = [] } =
     if (cmd === 'orca' && args[1] === 'get-app-state') {
       const query = args[args.indexOf('--query') + 1]
       const hit = axTree(query)
-      return ok({ ok: true, result: { snapshot: { treeText: hit ?? 'No elements match' } } })
+      return ok({ ok: true, result: { snapshot: { treeText: hit ?? `No elements match "${query}".` } } })
     }
     throw new Error(`Unexpected command: ${cmd} ${args.join(' ')}`)
   }
 }
-const healthyAx = query => (['Refresh runs', 'New run', 'Workflow Studio', 'Insert before'].includes(query) ? `3 button ${query}` : null)
+const healthyAx = query => (['Refresh runs', 'New run', 'Workflow Studio', 'Insert before', 'Activity'].includes(query) ? `3 button ${query}` : null)
 const runLive = exec => runLiveTerraStep({ cwd: '/repo', env: {}, platform: 'darwin', home: LIVE_HOME, exists: p => p === LIVE_SKYDIVE, exec })
 
 test('runLiveTerraStep checks BOTH Run Inspector and Workflow Studio via pinned background calls', () => {
@@ -367,4 +367,17 @@ test('CLI works with each diagnostics alias and --skip-terra; no home paths leak
     }
     assert.ok(!r.stdout.includes(homedir()))
   }
+})
+
+test('runLiveTerraStep rejects echoed no-match responses as evidence for positive checks', () => {
+  for (const missing of ['Refresh runs', 'Workflow Studio', 'Insert before']) {
+    const outcome = runLive(liveExec({ axTree: q => (q === missing ? null : healthyAx(q)) }))
+    assert.equal(outcome.ok, false, missing)
+  }
+})
+
+test('runLiveTerraStep fails closed when only the run list (no Inspector Activity tab) is shown', () => {
+  const outcome = runLive(liveExec({ axTree: q => (q === 'Activity' ? null : healthyAx(q)) }))
+  assert.equal(outcome.ok, false)
+  assert.match(outcome.error, /Run Inspector not shown/)
 })
