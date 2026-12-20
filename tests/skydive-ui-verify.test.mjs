@@ -10,6 +10,7 @@ import {
   runVerificationDetailed,
   parseArgs,
   formatDiagnostics,
+  giraffeSubtree,
   sanitizeText
 } from '../scripts/skydive-ui-verify.mjs'
 
@@ -204,6 +205,23 @@ test('runLiveTerraStep ignores alerts outside the Giraffe panel subtree', () => 
   const outside = '1 window Orca\n  2 alert Update available\n3 group Giraffe\n  4 button Refresh runs'
   const outcome = runLive(liveExec({ axTree: q => (q === 'alert' ? outside : healthyAx(q)) }))
   assert.equal(outcome.ok, true)
+})
+
+test('runLiveTerraStep treats the real `No elements match "<query>".` status line as no banner', () => {
+  const miss = q => `No elements match "${q}".`
+  const bannerQueries = ['Something went wrong', 'Giraffe returned an unexpected response', 'Could not read this run', 'alert']
+  const outcome = runLive(liveExec({ axTree: q => (bannerQueries.includes(q) ? miss(q) : healthyAx(q)) }))
+  assert.equal(outcome.ok, true, outcome.error)
+  // A real AX element line under Giraffe still fails closed alongside the status text.
+  const bad = runLive(liveExec({ axTree: q => (q === 'Giraffe returned an unexpected response' ? '1 group Giraffe\n  7 text Giraffe returned an unexpected response' : bannerQueries.includes(q) ? miss(q) : healthyAx(q)) }))
+  assert.equal(bad.ok, false)
+  assert.match(bad.error, /error banner in the Giraffe Run Inspector/)
+})
+
+test('giraffeSubtree ignores CLI status lines that mention Giraffe', () => {
+  assert.equal(giraffeSubtree('No elements match "Giraffe returned an unexpected response".'), '')
+  assert.equal(giraffeSubtree('2 of 9 elements match "Giraffe".'), '')
+  assert.equal(giraffeSubtree('1 group Giraffe\n  2 text hi'), '1 group Giraffe\n  2 text hi')
 })
 
 test('runLiveTerraStep ignores a harmless word containing alert', () => {

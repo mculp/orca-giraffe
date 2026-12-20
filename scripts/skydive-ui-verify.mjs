@@ -166,7 +166,7 @@ export function runLiveTerraStep({
   const bannerError = view => {
     const results = BANNER_QUERIES.map(q => axTree(q))
     if (results.some(r => !r.ok)) return `independent AX banner check unavailable for the Giraffe ${view}`
-    if (results.some(r => BANNER_RE.test(giraffeSubtree(r.tree)))) return `independent AX verification detected an error banner in the Giraffe ${view}`
+    if (results.some(r => !/^\s*No elements match\b/m.test(r.tree) && BANNER_RE.test(giraffeSubtree(r.tree)))) return `independent AX verification detected an error banner in the Giraffe ${view}`
     return null
   }
   const terra = (label, prompt) => {
@@ -242,6 +242,8 @@ export function giraffeSubtree(tree) {
   const indent = l => l.length - l.trimStart().length
   const keep = new Set()
   lines.forEach((line, i) => {
+    // Only real AX element lines count; CLI status lines such as `No elements match "<query>".` echo the query.
+    if (!/^\s*\d+\s+/.test(line) || /^\s*\d+\s+of\s+\d+\s+elements?\s+match/i.test(line)) return
     if (!/\bGiraffe\b/.test(line)) return
     keep.add(i)
     for (let j = i + 1; j < lines.length && (lines[j].trim() === '' || indent(lines[j]) > indent(line)); j++) keep.add(j)
