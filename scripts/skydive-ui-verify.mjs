@@ -12,8 +12,8 @@ import { fileURLToPath } from 'node:url'
 import { runPanelCheck } from './run-panel-check.mjs'
 
 const MAX_ERROR_LEN = 320
-const BANNER_QUERIES = ['Something went wrong', 'Giraffe returned an unexpected response', 'alert']
-const BANNER_RE = /Something went wrong|Giraffe returned an unexpected response|\brole[=:\s]*alert\b|\balert\b\s*(?:\(|["'])|^\s*\d*\s*alert\b/im
+const BANNER_QUERIES = ['Something went wrong', 'Giraffe returned an unexpected response', 'Could not read this run', 'alert']
+const BANNER_RE = /Something went wrong|Giraffe returned an unexpected response|Could not read this run|\brole[=:\s]*alert\b|\balert\b\s*(?:\(|["'])|^\s*\d*\s*alert\b/im
 const STUDIO_STEP_RE = /Insert before|Connections, skip and loop/i
 
 export function sanitizeText(text) {
@@ -166,7 +166,7 @@ export function runLiveTerraStep({
   const bannerError = view => {
     const results = BANNER_QUERIES.map(q => axTree(q))
     if (results.some(r => !r.ok)) return `independent AX banner check unavailable for the Giraffe ${view}`
-    if (results.some(r => BANNER_RE.test(r.tree))) return `independent AX verification detected an error banner in the Giraffe ${view}`
+    if (results.some(r => BANNER_RE.test(giraffeSubtree(r.tree)))) return `independent AX verification detected an error banner in the Giraffe ${view}`
     return null
   }
   const terra = (label, prompt) => {
@@ -234,6 +234,19 @@ export function runLiveTerraStep({
   if (studioBannerError) return { ok: false, error: studioBannerError }
 
   return { ok: true, skipped: false, note: `terra live UI ok (window ${windowId}, turns=${turns})` }
+}
+
+// Restrict an AX tree to the Giraffe panel subtree(s): a line mentioning Giraffe plus its more-indented descendants.
+export function giraffeSubtree(tree) {
+  const lines = String(tree || '').split('\n')
+  const indent = l => l.length - l.trimStart().length
+  const keep = new Set()
+  lines.forEach((line, i) => {
+    if (!/\bGiraffe\b/.test(line)) return
+    keep.add(i)
+    for (let j = i + 1; j < lines.length && (lines[j].trim() === '' || indent(lines[j]) > indent(line)); j++) keep.add(j)
+  })
+  return lines.filter((_, i) => keep.has(i)).join('\n')
 }
 
 export function parseArgs(argv = []) {

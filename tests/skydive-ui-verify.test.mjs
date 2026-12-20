@@ -159,9 +159,10 @@ test('runLiveTerraStep fails closed on an error banner even when Terra reports f
     return runLive(phaseExec)
   }
   for (const [banner, tree] of [
-    ['Something went wrong', '7 text Something went wrong. Refresh and try again.'],
+    ['Something went wrong', '1 group Giraffe\n  7 text Something went wrong. Refresh and try again.'],
     ['Giraffe returned an unexpected response', '7 text Giraffe returned an unexpected response'],
-    ['alert', '9 alert Something broke']
+    ['Could not read this run', '1 group Giraffe\n  7 text Could not read this run from a previous workspace'],
+    ['alert', '1 group Giraffe\n  9 alert Something broke']
   ]) {
     const outcome = inspectorOnly(banner, tree)
     assert.equal(outcome.ok, false, banner)
@@ -169,7 +170,7 @@ test('runLiveTerraStep fails closed on an error banner even when Terra reports f
   }
   // A banner that only appears in the Studio phase is reported against Workflow Studio.
   const calls = []
-  const base = liveExec({ axTree: q => (q === 'Something went wrong' ? '7 text Something went wrong' : healthyAx(q)), calls })
+  const base = liveExec({ axTree: q => (q === 'Something went wrong' ? '1 group Giraffe\n  7 text Something went wrong' : healthyAx(q)), calls })
   const studioOnly = runLive((cmd, args, opts) => {
     const executes = calls.filter(c => c.includes('--execute')).length
     if (cmd === 'orca' && args[1] === 'get-app-state' && executes < 2 && args[args.indexOf('--query') + 1] === 'Something went wrong') {
@@ -197,6 +198,12 @@ test('runLiveTerraStep fails closed when banner AX queries error out', () => {
     assert.equal(outcome.ok, false, phase)
     assert.match(outcome.error, new RegExp(`independent AX banner check unavailable for the Giraffe ${phase}`))
   }
+})
+
+test('runLiveTerraStep ignores alerts outside the Giraffe panel subtree', () => {
+  const outside = '1 window Orca\n  2 alert Update available\n3 group Giraffe\n  4 button Refresh runs'
+  const outcome = runLive(liveExec({ axTree: q => (q === 'alert' ? outside : healthyAx(q)) }))
+  assert.equal(outcome.ok, true)
 })
 
 test('runLiveTerraStep ignores a harmless word containing alert', () => {
