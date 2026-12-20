@@ -2,7 +2,8 @@
 // Prune stale <run_dir>/worktree checkouts of terminal Giraffe runs while keeping
 // run ledgers. Zero dependencies. Dry-run by default.
 import { execFileSync } from 'node:child_process'
-import { lstatSync, readdirSync, readFileSync, realpathSync, rmSync } from 'node:fs'
+import { closeSync, constants as fsConstants, fsyncSync, lstatSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, unlinkSync, writeSync } from 'node:fs'
+import { randomBytes } from 'node:crypto'
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -234,6 +235,62 @@ export function planCompaction(options = {}) {
     }
   })
   return { runsDir: runsReal, items }
+}
+
+// Re-verify at apply time that run.state.jsonl is a regular file inside its run dir.
+function stateStillSafe(runsDir, item) {
+  try {
+    const rs = lstatSync(runsDir)
+    if (rs.isSymbolicLink() || !rs.isDirectory()) return false
+    const runsReal = realpathSync(runsDir)
+    const ds = lstatSync(item.runDir)
+    if (ds.isSymbolicLink() || !ds.isDirectory()) return false
+    const runReal = realpathSync(item.runDir)
+    if (runReal !== join(runsReal, item.run_id)) return false
+    const fs = lstatSync(item.stateFile)
+    if (fs.isSymbolicLink() || !fs.isFile()) return false
+    return realpathSync(item.stateFile) === join(runReal, 'run.state.jsonl') && item.stateFile === join(runReal, 'run.state.jsonl')
+  } catch { return false }
+}
+
+// Atomically replace stateFile with `line` + newline via an exclusive 0o600 sibling temp file.
+function writeCompacted(stateFile, line, hooks = {}) {
+  const tmp = join(dirname(stateFile), `.run.state.jsonl.${randomBytes(8).toString('hex')}.tmp`)
+  let fd = null
+  try {
+    fd = openSync(tmp, fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_WRONLY, 0o600)
+    const data = Buffer.from(`${line}\n`, 'utf8')
+    let off = 0
+    while (off < data.length) off += writeSync(fd, data, off, data.length - off)
+    fsyncSync(fd)
+    closeSync(fd); fd = null
+    if (hooks.beforeRename) hooks.beforeRename(tmp)
+    renameSync(tmp, stateFile)
+  } catch (e) {
+    if (fd !== null) { try { closeSync(fd) } catch { /* ignore */ } }
+    try { unlinkSync(tmp) } catch { /* may not exist */ }
+    throw e
+  }
+}
+
+// Apply a compaction plan: only mutates when opts.apply is set; failed rechecks downgrade to skipped.
+export function applyCompaction(plan, options = {}) {
+  const opts = { ...parseArgs([]), ...options }
+  if (!opts.apply) return plan
+  const eligible = new Set(['delivered', 'cancelled'])
+  if (opts.includeFailed) eligible.add('failed')
+  const skip = (item, reason) => { item.action = 'skipped'; item.reason = reason; item.bytes_after = 0; item.bytes_saved = 0 }
+  for (const item of plan.items) {
+    if (item.action !== 'candidate') continue
+    if (!stateStillSafe(plan.runsDir, item)) { skip(item, 'unsafe path'); continue }
+    const cur = inspectState(item.stateFile, eligible)
+    if (!cur.ranked || cur.reason || cur.finalLine !== item.finalLine || cur.lineCount < 2) { skip(item, 'state changed'); continue }
+    try {
+      writeCompacted(item.stateFile, item.finalLine, opts.hooks)
+      item.action = 'compacted'
+    } catch { skip(item, 'compaction failed') }
+  }
+  return plan
 }
 
 const GIT_PREFIX =['-c', 'core.hooksPath=/dev/null']

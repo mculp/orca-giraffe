@@ -2,13 +2,13 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync, mkdirSync, writeFileSync, symlinkSync, rmSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, sep } from 'node:path'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { homedir } from 'node:os'
 import { readdirSync, lstatSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { existsSync, readFileSync, utimesSync } from 'node:fs'
-import { planCompaction, planPrune, applyPrune, parseArgs, scanRuns, main, resolveRunsDir, sanitizeText, PruneError } from '../scripts/prune-runs.mjs'
+import { applyCompaction, planCompaction, planPrune, applyPrune, parseArgs, scanRuns, main, resolveRunsDir, sanitizeText, PruneError } from '../scripts/prune-runs.mjs'
 
 function fixture() {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'prune-')))
@@ -495,4 +495,44 @@ test('planCompaction plans terminal runs independent of worktrees', () => {
   assert.equal(kept.length, 1)
   assert.equal(kept[0].action, 'skipped')
   assert.equal(p.old.action, 'candidate')
+})
+
+test('applyCompaction rewrites atomically, safely, and cleans up on failure', () => {
+  const { runs, root } = fixture()
+  const fin = JSON.stringify({ status: 'delivered', created_at: '2024-01-01T00:00:00Z' })
+  const mk = (id, state) => { const d = addRun(runs, id, state, { worktree: false }); writeFileSync(join(d, 'run.artifacts.jsonl'), 'a\n'); return d }
+  const multi = `${JSON.stringify({ status: 'running' })}\n${fin}\n`
+  const good = mk('good', multi)
+  const boom = mk('boom', multi)
+  const link = mk('link', multi)
+  const outside = join(root, 'outside.jsonl')
+  writeFileSync(outside, multi)
+  const before = readFileSync(join(good, 'run.jsonl'))
+  const plan = planCompaction({ runsDir: runs })
+  const by = p => Object.fromEntries(p.items.map(i => [i.run_id, i]))
+  assert.equal(by(plan).good.action, 'candidate')
+  // dry-run: untouched
+  applyCompaction(plan, { apply: false })
+  assert.equal(readFileSync(join(good, 'run.state.jsonl'), 'utf8'), multi)
+  // simulate failure only for 'boom'
+  const hooks = { beforeRename: tmp => { if (tmp.includes(`${sep}boom${sep}`)) throw new Error(`fail ${tmp}`) } }
+  // symlink swapped in after planning
+  const plan2 = planCompaction({ runsDir: runs })
+  assert.equal(by(plan2).link.action, 'candidate')
+  rmSync(join(link, 'run.state.jsonl')); symlinkSync(outside, join(link, 'run.state.jsonl'))
+  applyCompaction(plan2, { apply: true, hooks })
+  const r = by(plan2)
+  assert.equal(r.good.action, 'compacted')
+  assert.equal(readFileSync(join(good, 'run.state.jsonl'), 'utf8'), `${fin}\n`)
+  assert.equal(lstatSync(join(good, 'run.state.jsonl')).mode & 0o777, 0o600)
+  assert.deepEqual(readFileSync(join(good, 'run.jsonl')), before)
+  assert.deepEqual(readdirSync(good).sort(), ['run.artifacts.jsonl', 'run.jsonl', 'run.state.jsonl'])
+  assert.equal(r.boom.action, 'skipped')
+  assert.equal(readFileSync(join(boom, 'run.state.jsonl'), 'utf8'), multi)
+  assert.deepEqual(readdirSync(boom).sort(), ['run.artifacts.jsonl', 'run.jsonl', 'run.state.jsonl'])
+  assert.equal(r.link.action, 'skipped')
+  assert.equal(r.link.reason, 'unsafe path')
+  assert.equal(lstatSync(join(link, 'run.state.jsonl')).isSymbolicLink(), true)
+  assert.equal(readFileSync(outside, 'utf8'), multi)
+  assert.equal(r.boom.reason, 'compaction failed')
 })
