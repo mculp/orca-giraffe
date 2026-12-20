@@ -70,7 +70,7 @@ test('scanRuns refuses symlinks', () => {
   assert.equal(res.runs.find(r => r.run_id === 'linked'), undefined)
   const link = join(root, 'runs-link')
   symlinkSync(runs, link)
-  assert.throws(() => scanRuns(link), PruneError)
+  assert.throws(() => scanRuns(link), err => err instanceof PruneError && /symlinked runs directory/.test(err.message))
 })
 
 test('resolveRunsDir precedence', () => {
