@@ -89,6 +89,20 @@ function doctorSummaryNode(doctor) {
   return list
 }
 
+function monorepoScopeNode(detected) {
+  const subdir = detected?.repo_subdir
+  if (!subdir) return null
+  return el('div', 'init-scope',
+    el('div', 'init-scope-head',
+      el('span', 'init-scope-badge', 'Monorepo'),
+      el('span', 'muted init-scope-note', 'Scoped package detected')),
+    el('div', 'init-scope-grid',
+      detected.monorepo_root ? el('span', 'init-fact-label muted', 'Git root') : null,
+      detected.monorepo_root ? el('code', 'init-chip init-root-chip', detected.monorepo_root) : null,
+      el('span', 'init-fact-label muted', 'Package subdir'),
+      el('code', 'init-chip init-subdir', subdir)))
+}
+
 export function initCard(state) {
   const workspace = state.unconfiguredWorkspace
   if (!workspace || state.initUnsupported) return fallbackSetupCard(state)
@@ -124,6 +138,9 @@ export function initCard(state) {
         button('secondary', 'switch', '', 'Preview zero-config demo', icon('arrow'))))
     return card
   }
+
+  const scopeNode = monorepoScopeNode(detected)
+  if (scopeNode) card.append(scopeNode)
 
   const facts = el('div', 'init-facts',
     factRow('Base', el('code', 'init-chip', detected.base || 'main')),

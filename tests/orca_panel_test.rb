@@ -653,6 +653,62 @@ check = <<~'HTML'
       await tick()
       assert($('.pr-meta').textContent.includes('example/storefront#42'), 'Adopt PR run shows PR metadata')
       fits()
+
+      // Worktree manifest artifact Read viewer renders hydrated, setup_commands, and repo_subdir cleanly.
+      const wtItem = { family: 'worktree_manifest', attempt_id: 'att-wt', status: 'current', artifact_id: 'art-wt',
+        candidate_sha: null, content_sha256: 'b'.repeat(64) }
+      const wtRun = { ...run, run_id: launched, revision: 50,
+        nodes: run.nodes.map(n => n.id === 'WORKTREE' ? { ...n, artifacts: [wtItem] } : n) }
+      window.orca.plugin.request = async (name, payload) => {
+        if (name === 'runs.observe') return { runs: [wtRun], project, run: payload.id ? wtRun : null }
+        if (name === 'runs.artifact' && payload.artifact_id === 'art-wt') {
+          return { ...wtItem, run_id: wtRun.run_id, content_bytes: 420, limited: false,
+            content: { branch: 'codex/giraffe-wt', base_sha: 'c'.repeat(40), repo_subdir: 'apps/billing',
+              hydrated: [{ path: 'node_modules', mode: 'clone' }], setup_commands: [{ label: 'npm run codegen', exit_code: 0 }] } }
+        }
+        return { setup: true }
+      }
+      click('#browse')
+      click('[data-action="switch"]')
+      await tick()
+      click(`[data-value="${launched}"]`)
+      await tick()
+      click('[data-value="WORKTREE"]')
+      click('.proof-row')
+      click('.view-artifact')
+      await tick()
+      assert($('.reader-page').textContent.includes('Hydrated dependencies') &&
+        $('.reader-page').textContent.includes('node_modules') &&
+        $('.reader-page').textContent.includes('Setup commands') &&
+        $('.reader-page').textContent.includes('apps/billing'), 'worktree_manifest Read viewer renders all fields cleanly')
+      assert($('dialog').scrollWidth <= $('dialog').clientWidth, 'worktree_manifest dialog fits without horizontal overflow')
+      await closeReader()
+      fits()
+
+      // Monorepo subdirectory init-card surfaces both monorepo_root and repo_subdir without overflow.
+      window.orca.plugin.request = async (name) => {
+        if (name === 'runs.init_preview') {
+          return {
+            ok: true, exists: false, config_path: '.giraffe/config.yml',
+            detected: { stack: 'ruby', base: 'origin/main', pr_base: 'main', runner: 'claude',
+              available_runners: ['claude'], checks: [['ruby', '-Itest', '-e', 'Dir.glob("test/**/*_test.rb")']],
+              spec_command: ['ruby', '-Itest', '{spec}'], lint: [], repo_subdir: 'apps/billing', monorepo_root: 'acme-monorepo' },
+            yaml: 'base: origin/main\npr_base: main\nrunner: claude\n',
+            doctor_preview: { ok: true, checks: [{ id: 'config', status: 'pass', summary: 'Configuration is valid' }] }
+          }
+        }
+        return {
+          setup: true,
+          unconfigured_workspace: { id: 'ws-mono', name: 'billing', branch: 'main', focused: true },
+          unconfigured_workspaces: [{ id: 'ws-mono', name: 'billing', branch: 'main', focused: true }]
+        }
+      }
+      click('#refresh')
+      await tick()
+      await tick()
+      assert($('.init-scope') && $('.init-scope').textContent.includes('acme-monorepo') &&
+        $('.init-subdir').textContent === 'apps/billing', 'monorepo init-card surfaces root and package subdir')
+      fits()
     }
   </script>
   <script type="module">

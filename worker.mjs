@@ -305,7 +305,7 @@ function checkedPullRequestReview(result, expected) {
   }
 }
 
-export function sanitizeDoctorText(value, { configPath = '', rootPath = '' } = {}) {
+export function sanitizeDoctorText(value, { configPath = '', rootPath = '', gitRoot = '' } = {}) {
   if (typeof value !== 'string') return null
   let text = value.trim()
   if (!text) return null
@@ -316,6 +316,11 @@ export function sanitizeDoctorText(value, { configPath = '', rootPath = '' } = {
   if (rootPath) {
     text = text.replaceAll(rootPath + '/', '')
     text = text.replaceAll(rootPath, '.')
+  }
+  if (gitRoot && gitRoot !== rootPath) {
+    const rootName = basename(gitRoot) || 'git-root'
+    text = text.replaceAll(gitRoot + '/', rootName + '/')
+    text = text.replaceAll(gitRoot, rootName)
   }
   // Never leak any remaining absolute host paths (e.g. /Users/..., /tmp/..., /private/..., /var/...).
   text = text.replace(/(^|[\s("'])\/(?:[^\s),;"']+\/)+([^\s),;"']+)/g, '$1$2')
@@ -355,6 +360,20 @@ function sanitizeCommandList(list) {
   return list.slice(0, 12).map(sanitizeCommand).filter(Boolean)
 }
 
+function sanitizeSubdir(value) {
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim().replace(/^\/+|\/+$/g, '')
+  if (!trimmed || trimmed.length > 256 || isAbsolute(trimmed)) return null
+  if (trimmed.split('/').some(seg => !seg || seg === '.' || seg === '..')) return null
+  return trimmed
+}
+
+function sanitizeRepoRootName(value) {
+  if (typeof value !== 'string' || !value.trim()) return null
+  const name = basename(value.trim())
+  return name && name !== '.' && name !== '..' && name.length <= 150 ? name : null
+}
+
 export function sanitizeInitResult(action, result, workspace) {
   if (result?.error) return result
   if (!result || typeof result !== 'object' || result.ok !== true ||
@@ -363,13 +382,19 @@ export function sanitizeInitResult(action, result, workspace) {
     return failure('version')
   }
   const rawConfigPath = typeof result.config_path === 'string' ? result.config_path : ''
-  const context = { configPath: rawConfigPath, rootPath: workspace.rootPath || '' }
+  const raw = result.detected
+  const context = {
+    configPath: rawConfigPath,
+    rootPath: workspace.rootPath || '',
+    gitRoot: typeof raw.git_root === 'string' ? raw.git_root : ''
+  }
   let relConfig = '.giraffe/config.yml'
   if (rawConfigPath && workspace.rootPath) {
     const rel = relative(workspace.rootPath, rawConfigPath)
     if (rel && !rel.startsWith('..') && !isAbsolute(rel)) relConfig = rel
   }
-  const raw = result.detected
+  const repoSubdir = sanitizeSubdir(raw.repo_subdir)
+  const monorepoRoot = repoSubdir ? sanitizeRepoRootName(raw.git_root) : null
   const detected = {
     stack: typeof raw.stack === 'string' && raw.stack.trim() ? raw.stack.trim().slice(0, 40) : 'unknown',
     checks: sanitizeCommandList(raw.checks),
@@ -386,6 +411,8 @@ export function sanitizeInitResult(action, result, workspace) {
     instructions: Array.isArray(raw.instructions)
       ? raw.instructions.filter(i => typeof i === 'string' && i.trim() && !isAbsolute(i) && i.length <= 256).slice(0, 12)
       : [],
+    ...(repoSubdir ? { repo_subdir: repoSubdir } : {}),
+    ...(monorepoRoot ? { monorepo_root: monorepoRoot } : {}),
     ...(typeof raw.ruby_version === 'string' && raw.ruby_version.trim() ? { ruby_version: raw.ruby_version.trim().slice(0, 40) } : {}),
     ...(typeof raw.node_version === 'string' && raw.node_version.trim() ? { node_version: raw.node_version.trim().slice(0, 40) } : {}),
     ...(typeof raw.package_manager === 'string' && raw.package_manager.trim() ? { package_manager: raw.package_manager.trim().slice(0, 40) } : {})

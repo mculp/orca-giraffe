@@ -561,6 +561,13 @@ select.entry { min-width: 0; text-overflow: ellipsis; cursor: pointer }
 .init-repo-name { font-size: 12.5px; color: var(--ink) }
 .init-branch { padding: 1px 6px; border-radius: 4px; background: var(--hover); color: var(--dim); font-size: 10.5px }
 .init-github { font-size: 11px }
+.init-scope { display: grid; gap: 6px; padding: 8px 9px; border-radius: 7px; border: 1px solid color-mix(in srgb, var(--blue) 28%, var(--bg)); background: color-mix(in srgb, var(--blue) 6%, var(--bg)); min-width: 0 }
+.init-scope-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0 }
+.init-scope-badge { padding: 1px 7px; border-radius: 999px; font-size: 10.5px; font-weight: 600; color: var(--blue); background: color-mix(in srgb, var(--blue) 12%, transparent); border: 1px solid color-mix(in srgb, var(--blue) 28%, transparent); white-space: nowrap }
+.init-scope-note { font-size: 11px }
+.init-scope-grid { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 5px 10px; align-items: baseline; min-width: 0 }
+.init-scope-grid .init-chip { justify-self: start; max-width: 100%; overflow-wrap: anywhere; word-break: break-word }
+.init-subdir { font-weight: 600 }
 .init-workspace-select { flex: 1 1 auto; min-width: 0; font: 550 12px/1.3 inherit; color: var(--ink); background: transparent; border: 0; cursor: pointer }
 .init-workspace-select:focus-visible { outline: 2px solid var(--blue); border-radius: 4px }
 .init-facts { display: grid; gap: 7px; padding: 8px 0; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); min-width: 0 }
@@ -593,6 +600,7 @@ select.entry { min-width: 0; text-overflow: ellipsis; cursor: pointer }
 .init-secondary-actions .secondary .icon { width: 13px; height: 13px }
 @media (max-width: 285px) {
   .init-card { padding: 11px }
+  .init-scope-grid { grid-template-columns: minmax(0, 1fr); gap: 2px }
   .init-fact { grid-template-columns: minmax(0, 1fr); gap: 2px }
   .init-actions .primary { font-size: 12px; padding: 7px 9px }
   .init-secondary-actions .secondary { font-size: 11.5px; padding: 6px 8px }

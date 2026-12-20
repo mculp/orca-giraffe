@@ -155,3 +155,43 @@ test('Failed VERIFY surfaces attempt failure reason instead of scheduler blocked
   const panelCss = readFileSync(join(here, 'panel.css'), 'utf8')
   assert.match(panelCss, /\.question-text\.clamped\s*\{[^}]*-webkit-line-clamp:\s*5/)
 })
+
+test('Worktree manifest reader renders hydrated dependencies, setup commands, and monorepo repo_subdir cleanly', async () => {
+  const record = {
+    family: 'worktree_manifest',
+    content_bytes: 512,
+    limited: false,
+    content: {
+      branch: 'codex/giraffe-abc123',
+      base_sha: 'a'.repeat(40),
+      repo_subdir: 'apps/billing',
+      hydrated: [
+        { path: 'node_modules', mode: 'clone' },
+        { path: 'apps/billing/vendor/bundle', mode: 'symlink' }
+      ],
+      setup_commands: [
+        { label: 'npm run codegen', exit_code: 0 }
+      ]
+    }
+  }
+
+  await withFakeDom(({ textOf, walk }) => {
+    const view = readable(record)
+    const fullText = textOf(view)
+    assert.match(fullText, /Branch/)
+    assert.match(fullText, /codex\/giraffe-abc123/)
+    assert.match(fullText, /Package subdir/)
+    assert.match(fullText, /apps\/billing/)
+    assert.match(fullText, /Hydrated dependencies/)
+    assert.match(fullText, /node_modules/)
+    assert.match(fullText, /CoW clone/)
+    assert.match(fullText, /apps\/billing\/vendor\/bundle/)
+    assert.match(fullText, /Symlink/)
+    assert.match(fullText, /Setup commands/)
+    assert.match(fullText, /npm run codegen/)
+    assert.match(fullText, /Passed/)
+
+    const openSections = walk(view).filter(n => n.tag === 'details' && n.open)
+    assert.equal(openSections.length, 2, 'both Hydrated dependencies and Setup commands open by default')
+  })
+})

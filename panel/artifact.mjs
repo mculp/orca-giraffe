@@ -4,6 +4,7 @@ import { evidenceState, names, sandiStatus, title } from './model.mjs'
 const labels = {
   ac_audit: 'Acceptance criteria', unmet_rulings: 'Unmet criteria', clauses: 'Acceptance criteria', missed: 'Additional criteria',
   spec_audit: 'Test audit', specs: 'Tests', mutation_proofs: 'Mutation checks',
+  hydrated: 'Hydrated dependencies', setup_commands: 'Setup commands', repo_subdir: 'Package subdir', git_root: 'Git root',
   base_sha: 'Base commit', candidate_sha: 'Candidate', content_sha256: 'SHA-256',
   ui: 'UI change', is_draft: 'Draft', clause_id: 'Criterion', outcome_id: 'Outcome',
   ref: 'Reference', sha: 'Commit', sha256: 'SHA-256', head_sha: 'Head commit', name_with_owner: 'Repository'
@@ -15,13 +16,13 @@ function text(value) {
 }
 
 function field(key, value) {
-  const code = /^(?:.*_)?sha(?:256)?$|^(?:ref|file|branch)$/.test(key)
+  const code = /^(?:.*_)?sha(?:256)?$|^(?:ref|file|branch|path|repo_subdir)$/.test(key)
   return el('div', 'reader-field', el('span', 'reader-label', labels[key] || title(key)),
     el(code ? 'code' : 'p', 'reader-value', text(value)))
 }
 
-function checkRow(item, index) {
-  const headingText = item.label || (item.sandi ? 'Sandi ratchet' : 'Check ' + String(index + 1).padStart(2, '0'))
+function checkRow(item, index, fallbackPrefix = 'Check ') {
+  const headingText = item.label || (item.sandi ? 'Sandi ratchet' : fallbackPrefix + String(index + 1).padStart(2, '0'))
   const heading = el('div', 'reader-item-title', headingText)
   if (item.sandi) {
     const status = sandiStatus(item.sandi)
@@ -36,6 +37,16 @@ function checkRow(item, index) {
   return el('li', 'reader-item', heading, field('exit_code', item.exit_code))
 }
 
+function hydratedRow(item, index) {
+  const path = item.path || ('Dependency ' + String(index + 1).padStart(2, '0'))
+  const mode = typeof item.mode === 'string' && item.mode.trim() ? item.mode.trim().toLowerCase() : ''
+  const modeText = mode === 'clone' ? 'CoW clone' : mode === 'symlink' ? 'Symlink' : mode ? title(mode) : 'Hydrated'
+  const heading = el('div', 'reader-item-title', el('code', '', path),
+    el('span', 'badge current', modeText))
+  const { path: _path, mode: _mode, ...rest } = item
+  return el('li', 'reader-item', heading, ...fields(rest, false, { path: '' }))
+}
+
 function mutationRow(item, index, ctx) {
   const ref = item.ref || ctx.specRefs?.[index] || ('Mutation ' + String(index + 1).padStart(2, '0'))
   const caught = item.exit_code !== 0
@@ -46,7 +57,8 @@ function mutationRow(item, index, ctx) {
 
 function row(item, index, key, ctx) {
   if (!item || typeof item !== 'object') return el('li', 'reader-item', text(item))
-  if (key === 'checks') return checkRow(item, index)
+  if (key === 'checks' || key === 'setup_commands') return checkRow(item, index, key === 'setup_commands' ? 'Command ' : 'Check ')
+  if (key === 'hydrated') return hydratedRow(item, index)
   if (key === 'mutation_proofs') return mutationRow(item, index, ctx)
   const { clause_id, outcome_id, id, verdict, severity, ...rest } = item
   const name = clause_id || outcome_id || id
@@ -89,7 +101,7 @@ function fields(object, top = false, ctx = {}) {
   for (const [key, value] of Object.entries(object)) {
     if (value == null || (top && key === 'candidate_sha')) continue
     if (typeof value !== 'object') simple.push(field(key, value))
-    else if (Object.keys(value).length) groups.push(section(key, value, top && !groups.length, ctx))
+    else if (Object.keys(value).length) groups.push(section(key, value, top && (ctx.openAll || !groups.length), ctx))
   }
   return [...simple, ...groups]
 }
@@ -128,7 +140,7 @@ function verification(record) {
 }
 
 export function readable(record) {
-  const ctx = { path: '', truncated: record.truncated || {}, clauseStatements: record.clause_statements || {} }
+  const ctx = { path: '', truncated: record.truncated || {}, clauseStatements: record.clause_statements || {}, openAll: record.family === 'worktree_manifest' }
   const items = record.family === 'verification' ? verification(record) : fields(record.content, true, ctx)
   return el('div', 'reader-fields', ...(items.length ? items : [el('p', 'hint', 'No further details recorded.')]))
 }
