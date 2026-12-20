@@ -91,6 +91,8 @@ test('resolveRunsDir precedence', () => {
   assert.equal(resolveRunsDir({ config: '.giraffe/init.yml' }, root), join(root, '.giraffe', 'runs'))
   writeFileSync(join(root, '.giraffe', 'flow2.yml'), '# note\n{runs_dir: rel}\n')
   assert.throws(() => resolveRunsDir({ config: '.giraffe/flow2.yml' }, root), PruneError)
+  writeFileSync(join(root, '.giraffe', 'flow3.yml'), '{repo: "../checkout #1", runs_dir: /srv/giraffe/archive}\n')
+  assert.throws(() => resolveRunsDir({ config: '.giraffe/flow3.yml' }, root), PruneError)
 })
 
 test('main reports without leaking paths and sanitizeText strips them', () => {

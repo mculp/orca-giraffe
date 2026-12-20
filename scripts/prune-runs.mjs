@@ -83,7 +83,8 @@ function configRunsDir(configPath) {
     if (m) {
       value = unquote(m[2])
       if (!value || /^[|>&*{[!]/.test(value)) fail('Unsupported runs_dir syntax in config; use --runs-dir')
-    } else if (body.replace(/\s+#.*$/gm, '').includes('runs_dir')) {
+    } else if (body.includes('runs_dir')) {
+      // Comment boundaries inside quoted/flow YAML cannot be established reliably; refuse.
       fail('Unsupported runs_dir syntax in config; use --runs-dir')
     }
   }
