@@ -21,7 +21,8 @@ models:
 call_budget_usd: 2.0
 run_budget_usd: 10.0
 max_turns: 35
-max_build_attempts: 4
+max_model_calls: 100
+max_build_attempts: 5
 check_timeout: 240
 poll_seconds: 15
 wait_timeout: 900
