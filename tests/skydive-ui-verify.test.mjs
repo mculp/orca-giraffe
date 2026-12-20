@@ -140,14 +140,45 @@ test('runLiveTerraStep accepts the setup control in place of New run', () => {
 })
 
 test('runLiveTerraStep fails closed on an error banner even when Terra reports finished', () => {
-  for (const banner of ['Something went wrong', 'Giraffe returned an unexpected response']) {
-    const outcome = runLive(liveExec({ axTree: q => (q === banner ? `7 text ${banner}. Refresh and try again.` : healthyAx(q)) }))
-    assert.equal(outcome.ok, false, banner)
-    assert.match(outcome.error, /error banner/)
+  // The banner is visible ONLY while the Run Inspector is showing (before the Studio Terra run),
+  // so only the Inspector-phase banner check can catch it.
+  const inspectorOnly = (banner, tree) => {
+    const calls = []
+    const base = liveExec({ axTree: q => (q === banner ? tree : healthyAx(q)), calls })
+    const exec = (cmd, args) => {
+      const res = base(cmd, args)
+      return res
+    }
+    const phaseExec = (cmd, args, opts) => {
+      const executes = calls.filter(c => c.includes('--execute')).length
+      if (cmd === 'orca' && args[1] === 'get-app-state' && executes >= 2 && args[args.indexOf('--query') + 1] === banner) {
+        return { status: 0, stdout: JSON.stringify({ ok: true, result: { snapshot: { treeText: 'No elements match' } } }), stderr: '' }
+      }
+      return exec(cmd, args, opts)
+    }
+    return runLive(phaseExec)
   }
-  const alertOutcome = runLive(liveExec({ axTree: q => (q === 'alert' ? '9 alert Something broke' : healthyAx(q)) }))
-  assert.equal(alertOutcome.ok, false)
-  assert.match(alertOutcome.error, /error banner/)
+  for (const [banner, tree] of [
+    ['Something went wrong', '7 text Something went wrong. Refresh and try again.'],
+    ['Giraffe returned an unexpected response', '7 text Giraffe returned an unexpected response'],
+    ['alert', '9 alert Something broke']
+  ]) {
+    const outcome = inspectorOnly(banner, tree)
+    assert.equal(outcome.ok, false, banner)
+    assert.match(outcome.error, /error banner in the Giraffe Run Inspector/, banner)
+  }
+  // A banner that only appears in the Studio phase is reported against Workflow Studio.
+  const calls = []
+  const base = liveExec({ axTree: q => (q === 'Something went wrong' ? '7 text Something went wrong' : healthyAx(q)), calls })
+  const studioOnly = runLive((cmd, args, opts) => {
+    const executes = calls.filter(c => c.includes('--execute')).length
+    if (cmd === 'orca' && args[1] === 'get-app-state' && executes < 2 && args[args.indexOf('--query') + 1] === 'Something went wrong') {
+      return { status: 0, stdout: JSON.stringify({ ok: true, result: { snapshot: { treeText: 'No elements match' } } }), stderr: '' }
+    }
+    return base(cmd, args, opts)
+  })
+  assert.equal(studioOnly.ok, false)
+  assert.match(studioOnly.error, /error banner in the Giraffe Workflow Studio/)
 })
 
 test('runLiveTerraStep ignores a harmless word containing alert', () => {
