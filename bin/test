@@ -3,5 +3,5 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 bash tests/workflow_activity_test.sh
-bash tests/orca_panel_test.sh
+node scripts/run-panel-check.mjs
 bash tests/orca_test.sh

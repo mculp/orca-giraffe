@@ -9,8 +9,8 @@ import { existsSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { runPanelCheck } from './run-panel-check.mjs'
 
-const CHROME_FLAKE_PATTERN = /Teardown watchdog expired|CVDisplayLinkCreateWithCGDisplay failed/i
 const MAX_ERROR_LEN = 320
 
 export function sanitizeText(text) {
@@ -96,11 +96,7 @@ export function runPluginTestsStep(cwd, env = process.env, exec = defaultExec) {
 }
 
 export function runChromePanelStep(cwd, env = process.env, exec = defaultExec) {
-  const attempt = () => exec('bash', ['tests/orca_panel_test.sh'], { cwd, env, timeout: 90_000 })
-  let res = attempt()
-  if (res.status !== 0 && CHROME_FLAKE_PATTERN.test(`${res.stdout}\n${res.stderr}`)) {
-    res = attempt()
-  }
+  const res = runPanelCheck({ exec, cwd, env, timeoutMs: 90_000 })
   if (res.status === 0) {
     const skipped = /skip:\s*Chrome not installed/i.test(res.stdout)
     return { ok: true, note: skipped ? 'chrome panel skipped (no Chrome)' : 'chrome panel ok' }
