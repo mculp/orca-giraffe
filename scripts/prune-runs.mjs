@@ -78,10 +78,15 @@ function configRunsDir(configPath) {
     try { data = JSON.parse(text) } catch { fail('Config file is not valid JSON') }
     if (data && typeof data.runs_dir === 'string') value = data.runs_dir
   } else {
-    const m = text.match(/^runs_dir:[ \t]*(.*)$/m)
-    if (m) value = unquote(m[1])
+    const m = text.match(/^(["']?)runs_dir\1[ \t]*:[ \t]*(.*)$/m)
+    if (m) {
+      value = unquote(m[2])
+      if (!value || /^[|>&*{[!]/.test(value)) fail('Unsupported runs_dir syntax in config; use --runs-dir')
+    } else if (text.includes('runs_dir')) {
+      fail('Unsupported runs_dir syntax in config; use --runs-dir')
+    }
   }
-  if (value) return isAbsolute(value) ? value : resolve(root, value)
+  if (value) return isAbsolute(value) ? value : resolve(configDir, value)
   return basename(configDir) === '.giraffe' ? join(configDir, 'runs') : join(root, '.giraffe', 'runs')
 }
 
@@ -174,8 +179,11 @@ function dirSize(path) {
 const hasGitEntry = worktree => { try { lstatSync(join(worktree, '.git')); return true } catch { return false } }
 
 function isDirty(worktree) {
-  if (!hasGitEntry(worktree)) return false
-  try { return git(['-C', worktree, 'status', '--porcelain'], worktree).trim() !== '' } catch { return true }
+  if (!hasGitEntry(worktree)) {
+    // Without git metadata cleanliness is unknown: any content counts as dirty.
+    try { return readdirSync(worktree).length > 0 } catch { return true }
+  }
+  try { return git(['-C', worktree, 'status', '--porcelain', '--untracked-files=all'], worktree).trim() !== '' } catch { return true }
 }
 
 // Re-verify that worktree is a real directory located at <runs>/<run_id>/worktree.
