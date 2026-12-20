@@ -9,9 +9,12 @@ import { existsSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { runPanelCheck } from './run-panel-check.mjs'
 
-const CHROME_FLAKE_PATTERN = /Teardown watchdog expired|CVDisplayLinkCreateWithCGDisplay failed/i
 const MAX_ERROR_LEN = 320
+const BANNER_QUERIES = ['Something went wrong', 'Giraffe returned an unexpected response', 'Could not read this run', 'alert']
+const BANNER_RE = /Something went wrong|Giraffe returned an unexpected response|Could not read this run|\brole[=:\s]*alert\b|\balert\b\s*(?:\(|["'])|^\s*\d*\s*alert\b/im
+const STUDIO_STEP_RE = /Insert before|Connections, skip and loop/i
 
 export function sanitizeText(text) {
   return String(text || '')
@@ -96,11 +99,7 @@ export function runPluginTestsStep(cwd, env = process.env, exec = defaultExec) {
 }
 
 export function runChromePanelStep(cwd, env = process.env, exec = defaultExec) {
-  const attempt = () => exec('bash', ['tests/orca_panel_test.sh'], { cwd, env, timeout: 90_000 })
-  let res = attempt()
-  if (res.status !== 0 && CHROME_FLAKE_PATTERN.test(`${res.stdout}\n${res.stderr}`)) {
-    res = attempt()
-  }
+  const res = runPanelCheck({ exec, cwd, env, timeoutMs: 90_000 })
   if (res.status === 0) {
     const skipped = /skip:\s*Chrome not installed/i.test(res.stdout)
     return { ok: true, note: skipped ? 'chrome panel skipped (no Chrome)' : 'chrome panel ok' }
@@ -114,8 +113,10 @@ export function runLiveTerraStep({
   platform = process.platform,
   home = homedir(),
   exists = existsSync,
-  exec = defaultExec
+  exec = defaultExec,
+  skipTerra = false
 }) {
+  if (skipTerra) return { ok: true, skipped: true, note: 'terra skipped (--skip-terra)' }
   if (env.GIRAFFE_SKIP_TERRA === '1') return { ok: true, skipped: true, note: 'terra skipped (GIRAFFE_SKIP_TERRA=1)' }
   if (platform !== 'darwin') return { ok: true, skipped: true, note: `terra skipped (${platform})` }
 
@@ -153,72 +154,168 @@ export function runLiveTerraStep({
     return { ok: false, error: `local.giraffe plugin unhealthy: status=${giraffePlugin?.status || 'missing'} needsReconsent=${Boolean(giraffePlugin?.needsReconsent)}` }
   }
 
-  // Background Terra check pinned to the Orca window: safe button interaction only (never native <select> popups).
-  const prompt = [
-    'Work ONLY inside the Giraffe right sidebar panel. Do NOT click dropdown/select pop-up menus or leave the Giraffe panel.',
-    'If Workflow Studio is already open, click the Runs back button and then click the Workflow Studio icon button to confirm a fresh render.',
-    'Otherwise click Refresh runs and then click the Workflow Studio icon button.',
+  const axTree = query => {
+    const res = exec('orca', ['computer', 'get-app-state', '--app', 'Orca', '--window-id', windowId, '--query', query, '--no-screenshot', '--json'], {
+      cwd,
+      env: terraEnv,
+      timeout: 15_000
+    })
+    const text = String(parseLastJson(res.stdout)?.result?.snapshot?.treeText || '')
+    // Orca echoes the query in `No elements match "<query>".`; that is an empty result, not evidence.
+    return { ok: res.status === 0, tree: /^\s*No elements match\b/m.test(text) ? '' : text }
+  }
+  // Positive checks need a real AX element line carrying the label, never an echoed status line.
+  const hasElement = (tree, re) => axElementLines(tree).some(l => re.test(l))
+  // Fails closed: an AX query that errors cannot confirm the view is banner-free.
+  const bannerError = view => {
+    const results = BANNER_QUERIES.map(q => axTree(q))
+    if (results.some(r => !r.ok)) return `independent AX banner check unavailable for the Giraffe ${view}`
+    if (results.some(r => !/^\s*No elements match\b/m.test(r.tree) && BANNER_RE.test(giraffeSubtree(r.tree)))) return `independent AX verification detected an error banner in the Giraffe ${view}`
+    return null
+  }
+  const terra = (label, prompt) => {
+    const res = exec(
+      skydiveBin,
+      ['--terra', '--app', 'Orca', '--window-id', windowId, '--execute', '--verify-text', 'Workflow Studio', '--max-turns', '6', '--max-actions', '6', prompt],
+      { cwd, env: terraEnv, timeout: 90_000 }
+    )
+    const report = parseLastJson(res.stdout)
+    if (res.status !== 0 || report?.state !== 'finished' || report?.verification !== 'text_present') {
+      const reason = report?.reason || res.stderr || res.stdout || `exit ${res.status}`
+      return { error: `background Terra check failed (${label}): ${sanitizeText(reason)}` }
+    }
+    return { turns: Number(report.turns) || 0 }
+  }
+  const scope = 'Work ONLY inside the Giraffe right sidebar panel. Do NOT click dropdown/select pop-up menus or leave the Giraffe panel.'
+  let turns = 0
+
+  // View 1: Run Inspector (Terra pinned to the Orca window, then independent AX look).
+  const inspectorRun = terra('Run Inspector', [
+    scope,
+    'If Workflow Studio is open, click its back button to return to the runs view; otherwise click Refresh runs.',
+    'If the Browse runs list is showing, open an existing run from it so the Run Inspector (Workflow, Artifacts, Activity tabs) is displayed.',
+    'Verify the Run Inspector shows no error banner and report what it shows.'
+  ].join(' '))
+  if (inspectorRun.error) return { ok: false, error: inspectorRun.error }
+  turns += inspectorRun.turns
+
+  // A control counts only if it is present and not reported disabled/inactive.
+  const controlActive = (name, label = name) => {
+    const { ok, tree } = axTree(name)
+    if (!ok) return false
+    const lines = axElementLines(tree).filter(l => l.includes(label))
+    return lines.length > 0 && lines.some(l => !/\b(disabled|not enabled|inactive|dimmed)\b/i.test(l))
+  }
+  const missingControls = ['Refresh runs', 'New run', 'Workflow Studio'].filter(name => {
+    if (controlActive(name)) return false
+    // Before a workspace is configured the panel offers setup instead of New run.
+    return !(name === 'New run' && (controlActive('Connect a workspace') || controlActive('Zero-config setup')))
+  })
+  if (missingControls.length) {
+    return { ok: false, error: `independent AX verification failed: Run Inspector controls missing or inactive (${missingControls.join(', ')})` }
+  }
+  // The run list shares the header controls, so require an Inspector-only tab unless the panel is in setup.
+  const inSetup = controlActive('Connect a workspace') || controlActive('Zero-config setup')
+  if (!inSetup && !controlActive('Activity')) {
+    return { ok: false, error: 'independent AX verification failed: Run Inspector not shown (no run opened; Activity tab missing, run list empty or still in Browse runs)' }
+  }
+  const inspectorBannerError = bannerError('Run Inspector')
+  if (inspectorBannerError) return { ok: false, error: inspectorBannerError }
+
+  // View 2: Workflow Studio.
+  const studioRun = terra('Workflow Studio', [
+    scope,
+    'Click the Workflow Studio icon button to open the studio.',
     'Verify the Workflow Studio diagram renders cleanly with no error banner and report the step count.'
-  ].join(' ')
+  ].join(' '))
+  if (studioRun.error) return { ok: false, error: studioRun.error }
+  turns += studioRun.turns
 
-  const terraRes = exec(
-    skydiveBin,
-    ['--terra', '--app', 'Orca', '--window-id', windowId, '--execute', '--verify-text', 'Workflow Studio', '--max-turns', '6', '--max-actions', '6', prompt],
-    { cwd, env: terraEnv, timeout: 90_000 }
-  )
-  const terraReport = parseLastJson(terraRes.stdout)
-  if (terraRes.status !== 0 || terraReport?.state !== 'finished' || terraReport?.verification !== 'text_present') {
-    const reason = terraReport?.reason || terraRes.stderr || terraRes.stdout || `exit ${terraRes.status}`
-    return { ok: false, error: `background Terra check failed: ${sanitizeText(reason)}` }
+  const heading = axTree('Workflow Studio')
+  if (!heading.ok || !hasElement(heading.tree, /Workflow Studio/)) {
+    return { ok: false, error: 'independent AX verification failed: Workflow Studio heading absent from live Orca window' }
   }
-
-  // Independent check 2: verify Workflow Studio and Giraffe controls directly in Orca's AX tree (never trust Terra alone).
-  const axRes = exec('orca', ['computer', 'get-app-state', '--app', 'Orca', '--window-id', windowId, '--query', 'Workflow Studio', '--no-screenshot', '--json'], {
-    cwd,
-    env: terraEnv,
-    timeout: 15_000
-  })
-  const axJson = parseLastJson(axRes.stdout)
-  const treeText = String(axJson?.result?.snapshot?.treeText || '')
-  if (axRes.status !== 0 || !treeText.includes('Workflow Studio')) {
-    return { ok: false, error: 'independent AX verification failed: Workflow Studio absent from live Orca window' }
+  // The "Workflow Studio" text also appears in the Inspector, so require Studio-only step controls.
+  const stepControls = axTree('Insert before')
+  if (!stepControls.ok || !hasElement(stepControls.tree, STUDIO_STEP_RE)) {
+    return { ok: false, error: 'independent AX verification failed: Workflow Studio view not shown (step controls missing)' }
   }
+  const studioBannerError = bannerError('Workflow Studio')
+  if (studioBannerError) return { ok: false, error: studioBannerError }
 
-  const errRes = exec('orca', ['computer', 'get-app-state', '--app', 'Orca', '--window-id', windowId, '--query', 'alert', '--no-screenshot', '--json'], {
-    cwd,
-    env: terraEnv,
-    timeout: 15_000
-  })
-  const errTree = String(parseLastJson(errRes.stdout)?.result?.snapshot?.treeText || '')
-  if (errRes.status === 0 && /Giraffe[\s\S]*alert/i.test(errTree)) {
-    return { ok: false, error: 'independent AX verification detected an alert banner inside Giraffe panel' }
-  }
-
-  return { ok: true, skipped: false, note: `terra live UI ok (window ${windowId}, turns=${terraReport.turns ?? 0})` }
+  return { ok: true, skipped: false, note: `terra live UI ok (window ${windowId}, turns=${turns})` }
 }
 
-export function runVerification({
+// Real AX element lines only; CLI status lines such as `N of M elements match "<query>".` are excluded.
+export function axElementLines(tree) {
+  return String(tree || '').split('\n').filter(l => /^\s*\d+\s+/.test(l) && !/^\s*\d+\s+of\s+\d+\s+elements?\s+match/i.test(l))
+}
+
+// Restrict an AX tree to the Giraffe panel subtree(s): a line mentioning Giraffe plus its more-indented descendants.
+export function giraffeSubtree(tree) {
+  const lines = String(tree || '').split('\n')
+  const indent = l => l.length - l.trimStart().length
+  const keep = new Set()
+  lines.forEach((line, i) => {
+    // Only real AX element lines count; CLI status lines such as `No elements match "<query>".` echo the query.
+    if (!/^\s*\d+\s+/.test(line) || /^\s*\d+\s+of\s+\d+\s+elements?\s+match/i.test(line)) return
+    if (!/\bGiraffe\b/.test(line)) return
+    keep.add(i)
+    for (let j = i + 1; j < lines.length && (lines[j].trim() === '' || indent(lines[j]) > indent(line)); j++) keep.add(j)
+  })
+  return lines.filter((_, i) => keep.has(i)).join('\n')
+}
+
+export function parseArgs(argv = []) {
+  const args = new Set(argv)
+  return {
+    skipTerra: args.has('--skip-terra'),
+    diagnostics: args.has('--diagnostics') || args.has('--json-diagnostics')
+  }
+}
+
+function withTiming(note, ms) {
+  if (typeof note !== 'string') return note
+  return note.endsWith(')') ? `${note.slice(0, -1)}, ${ms}ms)` : `${note} (${ms}ms)`
+}
+
+export function runVerificationDetailed({
   cwd = process.cwd(),
   env = process.env,
   platform = process.platform,
   home = homedir(),
   exists = existsSync,
-  exec = defaultExec
+  exec = defaultExec,
+  clock = () => Date.now(),
+  skipTerra = false
 } = {}) {
   const errors = []
   const notes = []
+  const checks = []
 
   const steps = [
-    () => runValidateStep(cwd, exec),
-    () => runPluginTestsStep(cwd, env, exec),
-    () => runChromePanelStep(cwd, env, exec),
-    () => runLiveTerraStep({ cwd, env, platform, home, exists, exec })
+    ['validate', () => runValidateStep(cwd, exec)],
+    ['plugin_tests', () => runPluginTestsStep(cwd, env, exec)],
+    ['chrome_panel', () => runChromePanelStep(cwd, env, exec)],
+    ['terra_live_ui', () => runLiveTerraStep({ cwd, env, platform, home, exists, exec, skipTerra }) ]
   ]
 
-  for (const runStep of steps) {
-    const outcome = runStep()
-    if (outcome.ok) notes.push(outcome.note)
-    else errors.push(outcome.error)
+  for (const [name, runStep] of steps) {
+    const started = clock()
+    let outcome
+    try {
+      outcome = runStep()
+    } catch (error) {
+      outcome = { ok: false, error: `${name} crashed: ${sanitizeText(error?.message || error)}` }
+    }
+    const ms = Math.max(0, Math.round(clock() - started))
+    if (outcome.ok) {
+      notes.push(outcome.skipped ? outcome.note : withTiming(outcome.note, ms))
+      checks.push({ name, status: outcome.skipped ? 'skipped' : 'ok', ms })
+    } else {
+      errors.push(outcome.error)
+      checks.push({ name, status: 'failed', ms })
+    }
   }
 
   const pass = errors.length === 0
@@ -226,12 +323,24 @@ export function runVerification({
     ? `All verification checks passed: ${notes.join('; ')}.`
     : `Verification failed (${errors.length} error${errors.length === 1 ? '' : 's'}): ${notes.length ? notes.join('; ') + '; ' : ''}${errors[0]}`
 
-  return { pass, summary, errors }
+  return { result: { pass, summary, errors }, checks }
+}
+
+export function runVerification(options = {}) {
+  return runVerificationDetailed(options).result
+}
+
+export function formatDiagnostics(checks) {
+  return JSON.stringify({
+    diagnostics: checks.map(c => ({ name: sanitizeText(c.name), status: sanitizeText(c.status), ms: c.ms }))
+  })
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   try {
-    const result = runVerification()
+    const opts = parseArgs(process.argv.slice(2))
+    const { result, checks } = runVerificationDetailed({ skipTerra: opts.skipTerra })
+    if (opts.diagnostics) process.stderr.write(formatDiagnostics(checks) + '\n')
     process.stdout.write(JSON.stringify(result) + '\n')
     process.exit(0)
   } catch (error) {
