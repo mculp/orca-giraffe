@@ -12,6 +12,9 @@ import { fileURLToPath } from 'node:url'
 import { runPanelCheck } from './run-panel-check.mjs'
 
 const MAX_ERROR_LEN = 320
+const BANNER_QUERIES = ['Something went wrong', 'Giraffe returned an unexpected response', 'alert']
+const BANNER_RE = /Something went wrong|Giraffe returned an unexpected response|\brole[=:\s]*alert\b|\balert\b\s*(?:\(|["'])|^\s*\d*\s*alert\b/im
+const STUDIO_STEP_RE = /Insert before|Connections, skip and loop/i
 
 export function sanitizeText(text) {
   return String(text || '')
@@ -151,48 +154,75 @@ export function runLiveTerraStep({
     return { ok: false, error: `local.giraffe plugin unhealthy: status=${giraffePlugin?.status || 'missing'} needsReconsent=${Boolean(giraffePlugin?.needsReconsent)}` }
   }
 
-  // Background Terra check pinned to the Orca window: safe button interaction only (never native <select> popups).
-  const prompt = [
-    'Work ONLY inside the Giraffe right sidebar panel. Do NOT click dropdown/select pop-up menus or leave the Giraffe panel.',
-    'If Workflow Studio is already open, click the Runs back button and then click the Workflow Studio icon button to confirm a fresh render.',
-    'Otherwise click Refresh runs and then click the Workflow Studio icon button.',
+  const axTree = query => {
+    const res = exec('orca', ['computer', 'get-app-state', '--app', 'Orca', '--window-id', windowId, '--query', query, '--no-screenshot', '--json'], {
+      cwd,
+      env: terraEnv,
+      timeout: 15_000
+    })
+    return { ok: res.status === 0, tree: String(parseLastJson(res.stdout)?.result?.snapshot?.treeText || '') }
+  }
+  const terra = (label, prompt) => {
+    const res = exec(
+      skydiveBin,
+      ['--terra', '--app', 'Orca', '--window-id', windowId, '--execute', '--verify-text', 'Workflow Studio', '--max-turns', '6', '--max-actions', '6', prompt],
+      { cwd, env: terraEnv, timeout: 90_000 }
+    )
+    const report = parseLastJson(res.stdout)
+    if (res.status !== 0 || report?.state !== 'finished' || report?.verification !== 'text_present') {
+      const reason = report?.reason || res.stderr || res.stdout || `exit ${res.status}`
+      return { error: `background Terra check failed (${label}): ${sanitizeText(reason)}` }
+    }
+    return { turns: Number(report.turns) || 0 }
+  }
+  const scope = 'Work ONLY inside the Giraffe right sidebar panel. Do NOT click dropdown/select pop-up menus or leave the Giraffe panel.'
+  let turns = 0
+
+  // View 1: Run Inspector (Terra pinned to the Orca window, then independent AX look).
+  const inspectorRun = terra('Run Inspector', [
+    scope,
+    'If Workflow Studio is open, click its back button to return to the runs view; otherwise click Refresh runs.',
+    'Verify the Run Inspector shows no error banner and report what it shows.'
+  ].join(' '))
+  if (inspectorRun.error) return { ok: false, error: inspectorRun.error }
+  turns += inspectorRun.turns
+
+  const missingControls = ['Refresh runs', 'New run', 'Workflow Studio'].filter(name => {
+    const { ok, tree } = axTree(name)
+    return !ok || !tree.includes(name)
+  })
+  if (missingControls.length) {
+    return { ok: false, error: `independent AX verification failed: Run Inspector controls missing or inactive (${missingControls.join(', ')})` }
+  }
+  const inspectorBanner = BANNER_QUERIES.map(q => axTree(q)).find(r => r.ok && BANNER_RE.test(r.tree))
+  if (inspectorBanner) {
+    return { ok: false, error: 'independent AX verification detected an error banner in the Giraffe Run Inspector' }
+  }
+
+  // View 2: Workflow Studio.
+  const studioRun = terra('Workflow Studio', [
+    scope,
+    'Click the Workflow Studio icon button to open the studio.',
     'Verify the Workflow Studio diagram renders cleanly with no error banner and report the step count.'
-  ].join(' ')
+  ].join(' '))
+  if (studioRun.error) return { ok: false, error: studioRun.error }
+  turns += studioRun.turns
 
-  const terraRes = exec(
-    skydiveBin,
-    ['--terra', '--app', 'Orca', '--window-id', windowId, '--execute', '--verify-text', 'Workflow Studio', '--max-turns', '6', '--max-actions', '6', prompt],
-    { cwd, env: terraEnv, timeout: 90_000 }
-  )
-  const terraReport = parseLastJson(terraRes.stdout)
-  if (terraRes.status !== 0 || terraReport?.state !== 'finished' || terraReport?.verification !== 'text_present') {
-    const reason = terraReport?.reason || terraRes.stderr || terraRes.stdout || `exit ${terraRes.status}`
-    return { ok: false, error: `background Terra check failed: ${sanitizeText(reason)}` }
+  const heading = axTree('Workflow Studio')
+  if (!heading.ok || !heading.tree.includes('Workflow Studio')) {
+    return { ok: false, error: 'independent AX verification failed: Workflow Studio heading absent from live Orca window' }
+  }
+  // The "Workflow Studio" text also appears in the Inspector, so require Studio-only step controls.
+  const stepControls = axTree('Insert before')
+  if (!stepControls.ok || !STUDIO_STEP_RE.test(stepControls.tree)) {
+    return { ok: false, error: 'independent AX verification failed: Workflow Studio view not shown (step controls missing)' }
+  }
+  const studioBanner = BANNER_QUERIES.map(q => axTree(q)).find(r => r.ok && BANNER_RE.test(r.tree))
+  if (studioBanner) {
+    return { ok: false, error: 'independent AX verification detected an error banner in the Giraffe Workflow Studio' }
   }
 
-  // Independent check 2: verify Workflow Studio and Giraffe controls directly in Orca's AX tree (never trust Terra alone).
-  const axRes = exec('orca', ['computer', 'get-app-state', '--app', 'Orca', '--window-id', windowId, '--query', 'Workflow Studio', '--no-screenshot', '--json'], {
-    cwd,
-    env: terraEnv,
-    timeout: 15_000
-  })
-  const axJson = parseLastJson(axRes.stdout)
-  const treeText = String(axJson?.result?.snapshot?.treeText || '')
-  if (axRes.status !== 0 || !treeText.includes('Workflow Studio')) {
-    return { ok: false, error: 'independent AX verification failed: Workflow Studio absent from live Orca window' }
-  }
-
-  const errRes = exec('orca', ['computer', 'get-app-state', '--app', 'Orca', '--window-id', windowId, '--query', 'alert', '--no-screenshot', '--json'], {
-    cwd,
-    env: terraEnv,
-    timeout: 15_000
-  })
-  const errTree = String(parseLastJson(errRes.stdout)?.result?.snapshot?.treeText || '')
-  if (errRes.status === 0 && /Giraffe[\s\S]*alert/i.test(errTree)) {
-    return { ok: false, error: 'independent AX verification detected an alert banner inside Giraffe panel' }
-  }
-
-  return { ok: true, skipped: false, note: `terra live UI ok (window ${windowId}, turns=${terraReport.turns ?? 0})` }
+  return { ok: true, skipped: false, note: `terra live UI ok (window ${windowId}, turns=${turns})` }
 }
 
 export function parseArgs(argv = []) {

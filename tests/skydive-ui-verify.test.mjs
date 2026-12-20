@@ -67,40 +67,87 @@ test('runVerification emits exact Giraffe ToolNode 3-key schema and skips Terra 
   assert.match(result.summary, /terra skipped/)
 })
 
-test('runLiveTerraStep verifies Terra AND independent Orca AX tree, failing closed when AX lacks Workflow Studio', () => {
-  const fakeHome = '/virtual-home'
-  const skydive = '/virtual-home/.local/bin/orca-skydive'
-  const makeExec = axHasStudio => (cmd, args) => {
-    if (cmd === skydive && args.includes('--doctor')) {
-      return { status: 0, stdout: JSON.stringify({ api_key_configured: true, permissions: { accessibility: true, screenshots: true } }), stderr: '' }
+const LIVE_HOME = '/virtual-home'
+const LIVE_SKYDIVE = '/virtual-home/.local/bin/orca-skydive'
+function liveExec({ axTree = () => null, terraState = 'finished', calls = [] } = {}) {
+  return (cmd, args) => {
+    calls.push([cmd, ...args])
+    const ok = o => ({ status: 0, stdout: JSON.stringify(o), stderr: '' })
+    if (cmd === LIVE_SKYDIVE && args.includes('--doctor')) return ok({ api_key_configured: true, permissions: { accessibility: true, screenshots: true } })
+    if (cmd === 'orca' && args[1] === 'list-windows') return ok({ ok: true, result: { windows: [{ id: 999, isMinimized: false, isOffscreen: false }] } })
+    if (cmd === 'orca' && args[1] === 'open') return ok({ ok: true })
+    if (cmd === 'orca' && args[1] === 'list') return ok({ ok: true, result: { plugins: [{ pluginKey: 'local.giraffe', status: 'running', needsReconsent: false }] } })
+    if (cmd === LIVE_SKYDIVE && args.includes('--execute')) {
+      return { status: 0, stdout: `{"state":"connected"}\n{"state":"${terraState}","turns":3,"verification":"text_present"}\n`, stderr: '' }
     }
-    if (cmd === 'orca' && args[1] === 'list-windows') {
-      return { status: 0, stdout: JSON.stringify({ ok: true, result: { windows: [{ id: 999, isMinimized: false, isOffscreen: false }] } }), stderr: '' }
-    }
-    if (cmd === 'orca' && args[1] === 'open') return { status: 0, stdout: JSON.stringify({ ok: true }), stderr: '' }
-    if (cmd === 'orca' && args[1] === 'list') {
-      return { status: 0, stdout: JSON.stringify({ ok: true, result: { plugins: [{ pluginKey: 'local.giraffe', status: 'running', needsReconsent: false }] } }), stderr: '' }
-    }
-    if (cmd === skydive && args.includes('--execute')) {
-      return { status: 0, stdout: '{"state":"connected"}\n{"state":"finished","turns":3,"verification":"text_present"}\n', stderr: '' }
-    }
-    if (cmd === 'orca' && args[1] === 'get-app-state' && args.includes('Workflow Studio')) {
-      return { status: 0, stdout: JSON.stringify({ ok: true, result: { snapshot: { treeText: axHasStudio ? '10 text Workflow Studio' : 'No elements match' } } }), stderr: '' }
-    }
-    if (cmd === 'orca' && args[1] === 'get-app-state' && args.includes('alert')) {
-      return { status: 0, stdout: JSON.stringify({ ok: true, result: { snapshot: { treeText: 'No elements match' } } }), stderr: '' }
+    if (cmd === 'orca' && args[1] === 'get-app-state') {
+      const query = args[args.indexOf('--query') + 1]
+      const hit = axTree(query)
+      return ok({ ok: true, result: { snapshot: { treeText: hit ?? 'No elements match' } } })
     }
     throw new Error(`Unexpected command: ${cmd} ${args.join(' ')}`)
   }
+}
+const healthyAx = query => (['Refresh runs', 'New run', 'Workflow Studio', 'Insert before'].includes(query) ? `3 button ${query}` : null)
+const runLive = exec => runLiveTerraStep({ cwd: '/repo', env: {}, platform: 'darwin', home: LIVE_HOME, exists: p => p === LIVE_SKYDIVE, exec })
 
-  const passOutcome = runLiveTerraStep({ cwd: '/repo', env: {}, platform: 'darwin', home: fakeHome, exists: p => p === skydive, exec: makeExec(true) })
-  assert.equal(passOutcome.ok, true)
-  assert.equal(passOutcome.skipped, false)
-  assert.match(passOutcome.note, /terra live UI ok \(window 999/)
+test('runLiveTerraStep checks BOTH Run Inspector and Workflow Studio via pinned background calls', () => {
+  const calls = []
+  const outcome = runLive(liveExec({ axTree: healthyAx, calls }))
+  assert.equal(outcome.ok, true)
+  assert.equal(outcome.skipped, false)
+  assert.equal(outcome.note, 'terra live UI ok (window 999, turns=6)')
+  const queries = calls.filter(c => c[2] === 'get-app-state').map(c => c[c.indexOf('--query') + 1])
+  for (const q of ['Refresh runs', 'New run', 'Workflow Studio', 'Insert before', 'Something went wrong', 'alert']) assert.ok(queries.includes(q), q)
+  assert.equal(calls.filter(c => c.includes('--execute')).length, 2)
+  // Focus: every window-scoped call is pinned and nothing foregrounds Orca.
+  for (const c of calls.filter(x => x[2] === 'get-app-state' || x.includes('--execute'))) {
+    assert.equal(c[c.indexOf('--window-id') + 1], '999')
+    assert.equal(c[c.indexOf('--app') + 1], 'Orca')
+  }
+  assert.ok(!calls.some(c => c.some(a => /foreground|activate|focus|raise/i.test(a) && !/^Work ONLY/.test(a))))
+})
 
-  const failOutcome = runLiveTerraStep({ cwd: '/repo', env: {}, platform: 'darwin', home: fakeHome, exists: p => p === skydive, exec: makeExec(false) })
-  assert.equal(failOutcome.ok, false)
-  assert.match(failOutcome.error, /independent AX verification failed/)
+test('runLiveTerraStep fails closed when Studio-only step controls are missing despite Terra finished', () => {
+  const outcome = runLive(liveExec({ axTree: q => (q === 'Insert before' ? null : healthyAx(q)) }))
+  assert.equal(outcome.ok, false)
+  assert.match(outcome.error, /Workflow Studio view not shown/)
+})
+
+test('runLiveTerraStep fails closed when Workflow Studio heading is absent', () => {
+  let studioQueries = 0
+  // The Inspector control check sees the button on the first query; the Studio heading is missing on the second.
+  const outcome = runLive(liveExec({ axTree: q => (q === 'Workflow Studio' ? (studioQueries++ === 0 ? '3 button Workflow Studio' : null) : healthyAx(q)) }))
+  assert.equal(outcome.ok, false)
+  assert.match(outcome.error, /heading absent/)
+})
+
+test('runLiveTerraStep fails closed when Run Inspector controls are missing', () => {
+  const outcome = runLive(liveExec({ axTree: q => (q === 'New run' ? null : healthyAx(q)) }))
+  assert.equal(outcome.ok, false)
+  assert.match(outcome.error, /Run Inspector controls missing.*New run/)
+})
+
+test('runLiveTerraStep fails closed on an error banner even when Terra reports finished', () => {
+  for (const banner of ['Something went wrong', 'Giraffe returned an unexpected response']) {
+    const outcome = runLive(liveExec({ axTree: q => (q === banner ? `7 text ${banner}. Refresh and try again.` : healthyAx(q)) }))
+    assert.equal(outcome.ok, false, banner)
+    assert.match(outcome.error, /error banner/)
+  }
+  const alertOutcome = runLive(liveExec({ axTree: q => (q === 'alert' ? '9 alert Something broke' : healthyAx(q)) }))
+  assert.equal(alertOutcome.ok, false)
+  assert.match(alertOutcome.error, /error banner/)
+})
+
+test('runLiveTerraStep ignores a harmless word containing alert', () => {
+  const outcome = runLive(liveExec({ axTree: q => (q === 'alert' ? '2 text Alerts digest' : healthyAx(q)) }))
+  assert.equal(outcome.ok, true)
+})
+
+test('runLiveTerraStep fails when Terra does not finish', () => {
+  const outcome = runLive(liveExec({ axTree: healthyAx, terraState: 'failed' }))
+  assert.equal(outcome.ok, false)
+  assert.match(outcome.error, /background Terra check failed/)
 })
 
 test('runVerification fails closed when any step fails', () => {
