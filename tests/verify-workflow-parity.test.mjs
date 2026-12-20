@@ -201,3 +201,72 @@ test('command-like data is never executed', { skip }, () => {
   assert.equal(r.status, 0, r.err + r.out)
   assert.equal(existsSync(marker), false)
 })
+
+test('--compare-config passes against a config exported from the same Studio workflow', { skip }, () => {
+  const file = writeJson(lib(form(), form({ id: 'w2', name: 'Other', finish: 'PLAN', nodes: [], settings: {} })))
+  const exported = spawnSync(process.execPath, [EXPORT, '--store', file, '--id', 'w1'], { encoding: 'utf8' })
+  assert.equal(exported.status, 0, exported.stderr)
+  const cfg = configWith(exported.stdout)
+  const cfgBefore = sha(cfg)
+  const studioBefore = sha(file)
+  const r = run(['--studio-file', file, '--workflow', 'w1', '--config', cfg, '--compare-config', '--json'])
+  assert.equal(r.status, 0, r.err + r.out)
+  assert.equal(r.json.ok, true)
+  assert.deepEqual(r.json.mismatches, [])
+  // The other workflow in the library differs, and is only compared when selected.
+  const other = run(['--studio-file', file, '--workflow', 'w2', '--config', cfg, '--compare-config', '--json'])
+  assert.equal(other.status, 1)
+  assert.ok(other.json.mismatches.some(m => m.field === 'finish' && m.expected === 'PLAN' && m.actual === 'DONE'))
+  assert.equal(sha(cfg), cfgBefore)
+  assert.equal(sha(file), studioBefore)
+})
+
+test('a bare single-workflow object passes by id and by name', { skip }, () => {
+  const file = writeJson(form())
+  for (const sel of ['w1', 'Orca Giraffe']) {
+    const r = run(['--studio-file', file, '--workflow', sel, '--json'])
+    assert.equal(r.status, 0, r.err + r.out)
+    assert.equal(r.json.ok, true)
+  }
+})
+
+test('a drifted field reports expected and actual values in JSON', { skip }, () => {
+  const r = run(['--studio-file', writeJson(form({ finish: 'PLAN', nodes: [], settings: {} })), '--compare-config', '--json'])
+  assert.equal(r.status, 1)
+  const m = r.json.mismatches.find(x => x.field === 'finish')
+  assert.ok(m)
+  assert.equal(m.expected, 'PLAN')
+  assert.equal(m.actual, 'DONE')
+  noLeaks(r)
+})
+
+test('a Ruby override pointing at a missing executable fails with a sanitized message', () => {
+  const missing = join(tmp(), 'no-such-ruby')
+  const r = run([], envWith({ GIRAFFE_TEST_RUBY: missing }))
+  assert.equal(r.status, 1)
+  assert.match(r.err, /^error: Ruby could not run/)
+  assert.match(r.err, /Ruby 3\.3\+ required/)
+  assert.ok(!r.err.includes(missing))
+  noLeaks(r)
+})
+
+test('error output never contains home or system user paths', () => {
+  const dir = tmp()
+  const cases = [['--config', join(dir, 'x.yml')], ['--bogus'], ['--studio-file'], ['--studio-file', join(dir, 'x.json')]]
+  for (const args of cases) {
+    const r = run(args)
+    assert.equal(r.status, 1)
+    noLeaks(r)
+    assert.ok(!/\/Users\/|\/home\//.test(r.out + r.err), args.join(' '))
+  }
+})
+
+test('script source avoids shells, string exec, and hardcoded user paths', () => {
+  const src = readFileSync(SCRIPT, 'utf8')
+  assert.ok(!/shell\s*:\s*true/.test(src))
+  assert.ok(!/\bexec\s*\(/.test(src))
+  assert.ok(!/\bexecSync\s*\(/.test(src))
+  // The scrubber's pattern names these directories generically; strip it before scanning.
+  const scanned = src.replace(/\(\?:Users\|home[^)]*\)/g, '')
+  assert.ok(!/\/(?:Users|home)\/[A-Za-z]/.test(scanned))
+})
