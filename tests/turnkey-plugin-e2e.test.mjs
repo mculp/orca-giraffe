@@ -314,6 +314,7 @@ test('unmocked turnkey plugin E2E: unconfigured Ruby repo -> init_preview -> ini
           'github_repo: example/ruby-greeter',
           'poll_seconds: 0.05',
           'wait_timeout: 5',
+          ...(process.platform !== 'darwin' ? ['sandbox_checks: false', 'build_sandbox: "off"'] : []),
           'workflow:',
           '  finish: DONE',
           '  nodes:',
