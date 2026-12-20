@@ -234,11 +234,15 @@ test('apply re-verifies path: worktree swapped for symlink after planning is ref
   const outside = join(root, 'outside')
   mkdirSync(outside)
   writeFileSync(join(outside, 'keep.txt'), 'k')
-  const plan = planPrune({ runsDir: runs, apply: true })
+  // force bypasses the dirty check so only the path re-verification can refuse.
+  const plan = planPrune({ runsDir: runs, apply: true, force: true })
+  assert.equal(plan.items[0].action, 'candidate')
   rmSync(join(d, 'worktree'), { recursive: true })
   symlinkSync(outside, join(d, 'worktree'))
-  const report = applyPrune(plan, { apply: true })
+  const report = applyPrune(plan, { apply: true, force: true })
   assert.equal(report.runs[0].action, 'skipped')
+  assert.equal(report.runs[0].reason, 'unsafe path')
+  assert.ok(lstatSync(join(d, 'worktree')).isSymbolicLink())
   assert.ok(existsSync(join(outside, 'keep.txt')))
 })
 
