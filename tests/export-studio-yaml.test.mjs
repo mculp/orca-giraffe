@@ -239,15 +239,27 @@ test('print mode leaves an existing config byte-identical and errors carry no ho
   rmSync(dir, { recursive: true })
 })
 
-test('--write works for parent templates and warns without failing', () => {
+test('--write refuses parent templates and writes nothing', () => {
   const dir = tmp()
   const config = join(dir, 'c.yml')
   const store = writeStore(dir, lib(form()))
-  const res = exportStudioWorkflow({ store, write: true, config })
+  assert.throws(() => exportStudioWorkflow({ store, write: true, config }), /extends "default".*--local-edits-only/)
+  assert.ok(!existsSync(config))
+  const r = spawnSync('node', [SCRIPT, '--store', store, '--write', '--config', config], { encoding: 'utf8' })
+  assert.equal(r.status, 1)
+  assert.ok(!existsSync(config))
+  rmSync(dir, { recursive: true })
+})
+
+test('--local-edits-only allows writing parent templates with a warning', () => {
+  const dir = tmp()
+  const config = join(dir, 'c.yml')
+  const store = writeStore(dir, lib(form()))
+  const res = exportStudioWorkflow({ store, write: true, config, localEditsOnly: true })
   assert.equal(res.written, true)
   assert.match(res.warnings[0], /extends "default"/)
   const text = readFileSync(config, 'utf8')
-  exportStudioWorkflow({ store, write: true, config })
+  exportStudioWorkflow({ store, write: true, config, localEditsOnly: true })
   assert.equal(readFileSync(config, 'utf8'), text)
   assert.match(exportStudioWorkflow({ store }).warnings[0], /extends/)
   rmSync(dir, { recursive: true })

@@ -9,12 +9,13 @@ export const POLICY_KEYS = ['name', 'finish', 'settings', 'nodes', 'edges', 'rem
 const OPTIONAL_LISTS = ['edges', 'removed', 'loops', 'skips']
 const MAX_STORE_BYTES = 4 * 1024 * 1024
 const CONTROL = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/
-const USAGE = `Usage: export-studio-yaml.mjs [--store <file> | --runs-dir <dir>] [--id <id>] [--name <name>] [--write] [--config <path>]
+const USAGE = `Usage: export-studio-yaml.mjs [--store <file> | --runs-dir <dir>] [--id <id>] [--name <name>] [--write [--local-edits-only]] [--config <path>]
   --store <file>     Workflow Studio library JSON file
   --runs-dir <dir>   Read <dir>/.workflows/*.json
   --id / --name      Select a saved workflow when several exist
   --write            Update the workflow: section of the config (default .giraffe/config.yml)
-  --config <path>    Config file to update with --write`
+  --config <path>    Config file to update with --write
+  --local-edits-only Allow --write for a workflow that extends a parent; its inherited checks are NOT included`
 
 export class ExportError extends Error {}
 
@@ -185,7 +186,7 @@ export function selectTemplate(templates, { id, name } = {}) {
 }
 
 export function exportStudioWorkflow(options = {}) {
-  const { write = false, config = '.giraffe/config.yml' } = options
+  const { write = false, config = '.giraffe/config.yml', localEditsOnly = false } = options
   const chosen = selectTemplate(loadTemplates(options), options)
   const yaml = renderWorkflowYaml(extractCanonicalPolicy(chosen.form))
   const warnings = []
@@ -194,6 +195,9 @@ export function exportStudioWorkflow(options = {}) {
   }
   if (chosen.form.parent) {
     warnings.push(`Saved workflow "${chosen.id}" extends "${chosen.form.parent}", so the YAML holds only its own edits: inherited checks are omitted, and with --write its nodes may duplicate ones already in the repository workflow (Studio then rejects them as duplicate IDs). Review the result before keeping it`)
+  }
+  if (write && chosen.form.parent && !localEditsOnly) {
+    fail(`Saved workflow "${chosen.id}" extends "${chosen.form.parent}", so its export holds only local edits: inherited checks would be dropped from the repository workflow and its nodes could duplicate existing ones. Nothing was written. Print without --write to review, or pass --local-edits-only to write it anyway`)
   }
   if (!write) return { yaml, id: chosen.id, written: false, warnings }
   const target = resolve(config)
@@ -210,6 +214,7 @@ export function parseArgs(argv) {
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]
     if (arg === '--write') opts.write = true
+    else if (arg === '--local-edits-only') opts.localEditsOnly = true
     else if (arg === '--help' || arg === '-h') opts.help = true
     else if (valued[arg]) {
       const v = argv[++i]
