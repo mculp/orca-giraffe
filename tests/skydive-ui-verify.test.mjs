@@ -204,3 +204,82 @@ test('CLI keeps stdout to 3 keys, diagnostics on stderr only, exit 0 on failure'
   assert.equal(JSON.parse(r.stderr.trim().split('\n').pop()).diagnostics.length, 4)
   assert.doesNotMatch(r.stdout, /diagnostics/)
 })
+
+test('summary lists a millisecond timing for all four checks when live Terra runs', () => {
+  const base = liveExec({ axTree: healthyAx })
+  const exec = (cmd, args) => {
+    if (cmd === 'orca' && args[1] === 'validate') return { status: 0, stdout: JSON.stringify({ ok: true, result: { valid: true } }), stderr: '' }
+    if (cmd === 'orca' && args[1] === 'test') return { status: 0, stdout: JSON.stringify({ ok: true, result: { code: 0, files: ['a', 'b'] } }), stderr: '' }
+    if (cmd === 'bash') return { status: 0, stdout: 'ok', stderr: '' }
+    return base(cmd, args)
+  }
+  let t = 0
+  const result = runVerification({ cwd: '/repo', env: {}, platform: 'darwin', home: LIVE_HOME, exists: p => p === LIVE_SKYDIVE, exec, clock: () => (t += 7) })
+  assert.deepEqual(Object.keys(result).sort(), ['errors', 'pass', 'summary'])
+  assert.equal(result.pass, true)
+  assert.match(result.summary, /validate ok \(7ms\)/)
+  assert.match(result.summary, /plugin tests ok \(2 files, 7ms\)/)
+  assert.match(result.summary, /chrome panel ok \(7ms\)/)
+  assert.match(result.summary, /terra live UI ok \(window 999, turns=6, 7ms\)/)
+})
+
+test('runChromePanelStep does not retry a genuine panel JS error', () => {
+  let calls = 0
+  const exec = () => {
+    calls += 1
+    return { status: 1, stdout: '', stderr: 'Uncaught TypeError: x is not a function (console error)' }
+  }
+  const outcome = runChromePanelStep('/repo', {}, exec)
+  assert.equal(calls, 1)
+  assert.equal(outcome.ok, false)
+  assert.match(outcome.error, /orca_panel_test\.sh failed/)
+})
+
+test('live flow records only pinned, non-foreground window calls and AX queries are distinct', () => {
+  const calls = []
+  const outcome = runLive(liveExec({ axTree: healthyAx, calls }))
+  assert.equal(outcome.ok, true)
+  for (const c of calls.filter(x => x[0] === 'orca' && x[1] === 'computer' && x[2] !== 'list-windows')) {
+    assert.ok(c.includes('--app') && c[c.indexOf('--app') + 1] === 'Orca')
+    assert.ok(c.includes('--window-id') && c[c.indexOf('--window-id') + 1] === '999')
+  }
+  assert.ok(!calls.some(c => c.some(a => /^--(foreground|activate|focus|raise)/i.test(a))))
+  const queries = calls.filter(c => c[2] === 'get-app-state').map(c => c[c.indexOf('--query') + 1])
+  assert.ok(queries.filter(q => q === 'Workflow Studio').length >= 2)
+  assert.ok(queries.includes('Insert before'))
+})
+
+test('environment-unavailable cases remain passing skips', () => {
+  const base = { cwd: '/repo', env: {}, platform: 'darwin', home: LIVE_HOME }
+  const noBin = runLiveTerraStep({ ...base, exists: () => false, exec: () => { throw new Error('no') } })
+  assert.deepEqual([noBin.ok, noBin.skipped], [true, true])
+  const noDoctor = runLiveTerraStep({ ...base, exists: p => p === LIVE_SKYDIVE, exec: () => ({ status: 1, stdout: '', stderr: 'x' }) })
+  assert.deepEqual([noDoctor.ok, noDoctor.skipped], [true, true])
+  const inner = liveExec({ axTree: healthyAx })
+  const noWindow = runLiveTerraStep({
+    ...base,
+    exists: p => p === LIVE_SKYDIVE,
+    exec: (cmd, args) => (args[1] === 'list-windows' ? { status: 0, stdout: JSON.stringify({ ok: true, result: { windows: [] } }), stderr: '' } : inner(cmd, args))
+  })
+  assert.deepEqual([noWindow.ok, noWindow.skipped], [true, true])
+  assert.match(noWindow.note, /no Orca window/)
+})
+
+test('CLI works with each diagnostics alias and --skip-terra; no home paths leak to stderr', async () => {
+  const { spawnSync } = await import('node:child_process')
+  const { homedir } = await import('node:os')
+  const script = new URL('../scripts/skydive-ui-verify.mjs', import.meta.url).pathname
+  for (const flags of [['--skip-terra'], ['--skip-terra', '--diagnostics'], ['--skip-terra', '--json-diagnostics']]) {
+    const r = spawnSync(process.execPath, [script, ...flags], { encoding: 'utf8', env: { ...process.env, PATH: '/nonexistent' } })
+    assert.equal(r.status, 0, flags.join(' '))
+    assert.deepEqual(Object.keys(JSON.parse(r.stdout)).sort(), ['errors', 'pass', 'summary'])
+    if (flags.length > 1) {
+      const report = JSON.parse(r.stderr.trim().split('\n').pop())
+      assert.equal(report.diagnostics.length, 4)
+      assert.ok(!r.stderr.includes(homedir()))
+    } else {
+      assert.equal(r.stderr, '')
+    }
+    assert.ok(!r.stdout.includes(homedir()))
+  }
+})
