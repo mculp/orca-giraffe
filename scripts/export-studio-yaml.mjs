@@ -30,19 +30,22 @@ export function sanitizeText(text) {
 const fail = message => { throw new ExportError(message) }
 const isPlain = v => v !== null && typeof v === 'object' && !Array.isArray(v)
 
-function checkValue(value, where) {
+// Instruction prompts may span lines (the engine accepts them); JSON-quoted on export.
+const PROMPT_CONTROL = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u2028\u2029]/
+
+function checkValue(value, where, prompt = false) {
   if (typeof value === 'string') {
-    if (CONTROL.test(value)) fail(`${where} contains a control character; remove it in Workflow Studio and save again`)
+    if ((prompt ? PROMPT_CONTROL : CONTROL).test(value)) fail(`${where} contains a control character; remove it in Workflow Studio and save again`)
   } else if (typeof value === 'number') {
     if (!Number.isFinite(value)) fail(`${where} is not a finite number`)
   } else if (value === null || typeof value === 'boolean') {
     // ok
   } else if (Array.isArray(value)) {
-    value.forEach((v, i) => checkValue(v, `${where}[${i}]`))
+    value.forEach((v, i) => checkValue(v, `${where}[${i}]`, prompt))
   } else if (isPlain(value)) {
     for (const [k, v] of Object.entries(value)) {
       if (CONTROL.test(k)) fail(`${where} has a key with a control character; rename it and save again`)
-      checkValue(v, `${where}.${k}`)
+      checkValue(v, `${where}.${k}`, k === 'prompt')
     }
   } else {
     fail(`${where} has an unsupported value type`)

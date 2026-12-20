@@ -207,8 +207,9 @@ export async function verify(opts) {
     checkKeys(studio.form, [...POLICY_KEYS, ...STUDIO_METADATA], `Studio workflow "${studio.id}"`)
     studioForm = studio.form
   } else {
-    studioForm = block
-    if (!isPlain(studioForm)) fail('Config has no workflow: block to verify')
+    if (!isPlain(block)) fail('Config has no workflow: block to verify')
+    // Repository blocks may be partial; the engine overlays them on its built-in defaults.
+    studioForm = { name: 'Giraffe', finish: 'DONE', ...block }
   }
   const policy = extractCanonicalPolicy(studioForm)
   jobs.push({ label: 'studio', policy }, { label: 'yaml', yaml: renderWorkflowYaml(policy) })

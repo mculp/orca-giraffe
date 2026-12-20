@@ -270,3 +270,24 @@ test('script source avoids shells, string exec, and hardcoded user paths', () =>
   const scanned = src.replace(/\(\?:Users\|home[^)]*\)/g, '')
   assert.ok(!/\/(?:Users|home)\/[A-Za-z]/.test(scanned))
 })
+
+test('finish-only config (as written by giraffe init) verifies using engine defaults', { skip }, () => {
+  const r = run(['--config', configWith('workflow:\n  finish: VERIFY\n'), '--json'])
+  assert.equal(r.status, 0, r.err + r.out)
+  assert.equal(r.json.ok, true)
+  noLeaks(r)
+})
+
+test('multiline custom prompt round-trips exactly and verifies', { skip }, () => {
+  const prompt = 'Check the logs.\nRecord the result.'
+  const f = form({ nodes: [{ id: 'w-n2', kind: 'custom', name: 'Check: it', before: 'PUBLISH', after: [], prompt }] })
+  const file = writeJson(f)
+  const r = run(['--studio-file', file, '--config', LIVE, '--json'])
+  assert.equal(r.status, 0, r.err + r.out)
+  assert.equal(r.json.ok, true)
+  const ex = spawnSync(process.execPath, [EXPORT, '--store', writeJson(lib(f)), '--id', 'w1'], { encoding: 'utf8' })
+  assert.equal(ex.status, 0, ex.stderr)
+  assert.ok(ex.stdout.includes(JSON.stringify(prompt)))
+  const bad = run(['--studio-file', writeJson(form({ name: 'a\nb' })), '--config', LIVE, '--json'])
+  assert.equal(bad.status, 1)
+})
