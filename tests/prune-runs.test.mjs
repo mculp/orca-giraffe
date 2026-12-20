@@ -536,3 +536,239 @@ test('applyCompaction rewrites atomically, safely, and cleans up on failure', ()
   assert.equal(readFileSync(outside, 'utf8'), multi)
   assert.equal(r.boom.reason, 'compaction failed')
 })
+
+// ---- --compact-state CLI behaviour ----
+const finalOf = (status, extra = {}) => JSON.stringify({ status, ...extra })
+// Multi-line state: several distinct intermediate snapshots, then the final row.
+function multi(status, extra = {}, n = 4) {
+  const rows = []
+  for (let i = 0; i < n; i++) rows.push(JSON.stringify({ status: 'running', snapshot: `intermediate-marker-${i}`, pad: 'p'.repeat(200) }))
+  return `${rows.join('\n')}\n${finalOf(status, extra)}\n`
+}
+function addCompactRun(runs, id, status, extra = {}, opts = {}) {
+  const d = addRun(runs, id, opts.state ?? multi(status, extra), { worktree: false })
+  writeFileSync(join(d, 'run.jsonl'), `{"event":"${id}"}\n{"event":"more"}\n`)
+  writeFileSync(join(d, 'run.artifacts.jsonl'), `{"id":"${id}"}\n`)
+  mkdirSync(join(d, 'run.artifacts'))
+  writeFileSync(join(d, 'run.artifacts', 'a.txt'), `art-${id}`)
+  mkdirSync(join(d, '.workflows'))
+  writeFileSync(join(d, '.workflows', 'w.json'), '{}')
+  return d
+}
+const stateOf = d => readFileSync(join(d, 'run.state.jsonl'), 'utf8')
+const cById = r => Object.fromEntries(r.json.state_compaction.runs.map(x => [x.run_id, x]))
+
+test('without --compact-state multi-line state is byte-identical and JSON has no state_compaction', () => {
+  const { runs } = fixture()
+  const d = addCompactRun(runs, 'd1', 'delivered')
+  const before = snapshot(runs)
+  for (const args of [[], ['--apply']]) {
+    const r = run(runs, args)
+    assert.equal(r.code, 0)
+    assert.ok(!('state_compaction' in r.json))
+    assert.deepEqual(Object.keys(r.json), ['mode', 'totals', 'runs'])
+  }
+  assert.deepEqual(snapshot(runs), before)
+  assert.equal(stateOf(d).split('\n').length, 6)
+})
+
+test('compact dry run reports sizes and line counts and changes nothing', () => {
+  const { runs } = fixture()
+  const d = addCompactRun(runs, 'd1', 'delivered', { created_at: '2024-01-01T00:00:00Z' })
+  addCompactRun(runs, 'c1', 'cancelled')
+  const before = snapshot(runs)
+  const original = Buffer.byteLength(stateOf(d))
+  const r = run(runs, ['--compact-state'])
+  assert.equal(r.code, 0)
+  assert.equal(r.json.mode, 'dry-run')
+  assert.deepEqual(Object.keys(r.json), ['mode', 'totals', 'runs', 'state_compaction'])
+  const row = cById(r).d1
+  const fin = finalOf('delivered', { created_at: '2024-01-01T00:00:00Z' })
+  assert.deepEqual(Object.keys(row), ['run_id', 'status', 'action', 'reason', 'bytes_before', 'bytes_after', 'bytes_saved', 'line_count'])
+  assert.equal(row.action, 'candidate')
+  assert.equal(row.reason, null)
+  assert.equal(row.status, 'delivered')
+  assert.equal(row.line_count, 5)
+  assert.equal(row.bytes_before, original)
+  assert.equal(row.bytes_after, Buffer.byteLength(fin) + 1)
+  assert.equal(row.bytes_saved, original - row.bytes_after)
+  const t = r.json.state_compaction.totals
+  assert.deepEqual(Object.keys(t), ['considered', 'compacted_or_candidates', 'skipped', 'bytes_before', 'bytes_after', 'reclaimable_bytes', 'reclaimed_bytes'])
+  assert.equal(t.compacted_or_candidates, 2)
+  assert.equal(t.reclaimable_bytes, t.bytes_before - t.bytes_after)
+  assert.equal(t.reclaimed_bytes, 0)
+  assert.deepEqual(snapshot(runs), before)
+})
+
+test('compact apply shrinks delivered and cancelled to the exact final line only', () => {
+  const { runs } = fixture()
+  const a = addCompactRun(runs, 'd1', 'delivered', { created_at: '2024-01-01T00:00:00Z' })
+  const b = addCompactRun(runs, 'c1', 'cancelled')
+  const before = snapshot(runs)
+  const r = run(runs, ['--compact-state', '--apply'])
+  assert.equal(r.code, 0)
+  assert.equal(stateOf(a), `${finalOf('delivered', { created_at: '2024-01-01T00:00:00Z' })}\n`)
+  assert.equal(stateOf(b), `${finalOf('cancelled')}\n`)
+  assert.equal(cById(r).d1.action, 'compacted')
+  assert.equal(cById(r).c1.action, 'compacted')
+  assert.equal(r.json.state_compaction.totals.reclaimed_bytes, r.json.state_compaction.totals.reclaimable_bytes)
+  assert.ok(r.json.state_compaction.totals.reclaimed_bytes > 0)
+  const after = snapshot(runs)
+  for (const k of Object.keys(before)) if (!k.endsWith('run.state.jsonl')) assert.equal(after[k], before[k], k)
+  assert.deepEqual(Object.keys(after), Object.keys(before), 'no temp files or backups')
+  for (const d of [a, b]) {
+    assert.equal(lstatSync(join(d, 'run.state.jsonl')).mode & 0o777, 0o600)
+    assert.ok(!Object.values(snapshot(d)).some(v => v.includes('intermediate-marker')))
+    assert.ok(!readdirSync(d).some(n => /tmp|bak|orig|\.~/.test(n)))
+  }
+  assert.ok(!r.out.includes('intermediate-marker'))
+  // idempotent: second run reports already compact
+  const again = run(runs, ['--compact-state', '--apply'])
+  assert.equal(cById(again).d1.reason, 'already compact')
+  assert.equal(cById(again).d1.action, 'skipped')
+})
+
+test('already-compact one-line file is skipped untouched', () => {
+  const { runs } = fixture()
+  const d = addCompactRun(runs, 'one', 'delivered', {}, { state: `${finalOf('delivered')}\n` })
+  const before = snapshot(runs)
+  const mtime = lstatSync(join(d, 'run.state.jsonl')).mtimeMs
+  const r = run(runs, ['--compact-state', '--apply'])
+  assert.equal(cById(r).one.reason, 'already compact')
+  assert.equal(cById(r).one.action, 'skipped')
+  assert.deepEqual(snapshot(runs), before)
+  assert.equal(lstatSync(join(d, 'run.state.jsonl')).mtimeMs, mtime)
+})
+
+test('non-terminal, missing and unknown statuses are never compacted', () => {
+  const { runs } = fixture()
+  for (const s of ['running', 'paused', 'waiting_for_answers', 'waiting_for_approval', 'weird']) addCompactRun(runs, `s-${s}`, s)
+  addCompactRun(runs, 'nostatus', 'x', {}, { state: `{"a":1}\n{"x":1}\n` })
+  const before = snapshot(runs)
+  const r = run(runs, ['--compact-state', '--apply', '--include-failed'])
+  assert.deepEqual(snapshot(runs), before)
+  for (const id of ['s-running', 's-paused', 's-waiting_for_answers', 's-waiting_for_approval', 's-weird', 'nostatus']) {
+    assert.equal(cById(r)[id].action, 'skipped', id)
+    assert.ok(cById(r)[id].reason, id)
+  }
+  assert.equal(cById(r).nostatus.reason, 'missing status')
+})
+
+test('failed runs compact only with --include-failed', () => {
+  const { runs } = fixture()
+  const d = addCompactRun(runs, 'f1', 'failed')
+  const before = stateOf(d)
+  let r = run(runs, ['--compact-state', '--apply'])
+  assert.equal(cById(r).f1.action, 'skipped')
+  assert.equal(stateOf(d), before)
+  r = run(runs, ['--compact-state', '--apply', '--include-failed'])
+  assert.equal(cById(r).f1.action, 'compacted')
+  assert.equal(stateOf(d), `${finalOf('failed')}\n`)
+})
+
+test('--keep-latest 1 keeps the newest eligible run; omitted compacts all', () => {
+  const { runs } = fixture()
+  const mk = () => {
+    addCompactRun(runs, 'a', 'delivered', { created_at: '2024-01-01T00:00:00Z' })
+    addCompactRun(runs, 'b', 'delivered', { created_at: '2024-03-01T00:00:00Z' })
+    addCompactRun(runs, 'c', 'cancelled', { created_at: '2024-02-01T00:00:00Z' })
+  }
+  mk()
+  const b = stateOf(join(runs, 'b'))
+  let r = run(runs, ['--compact-state', '--apply', '--keep-latest', '1'])
+  assert.equal(cById(r).b.action, 'skipped')
+  assert.equal(cById(r).b.reason, 'kept by --keep-latest')
+  assert.equal(stateOf(join(runs, 'b')), b)
+  assert.equal(cById(r).a.action, 'compacted')
+  assert.equal(cById(r).c.action, 'compacted')
+  rmSync(runs, { recursive: true }); mkdirSync(runs); mk()
+  r = run(runs, ['--compact-state', '--apply'])
+  for (const id of ['a', 'b', 'c']) assert.equal(cById(r)[id].action, 'compacted', id)
+})
+
+test('corrupt, truncated, empty and non-terminal final lines are refused and not copied', () => {
+  const { runs } = fixture()
+  const secret = 'SECRET-BROKEN-TEXT'
+  const head = `${finalOf('running')}\n`
+  const cases = {
+    corrupt: `${head}{not json ${secret}\n`,
+    truncated: `${head}{"status":"delivered","x":"${secret}`,
+    empty: '\n\n',
+    nonterm: `${finalOf('delivered')}\n${finalOf('running', { x: secret })}\n`,
+    array: `${head}[1,"${secret}"]\n`
+  }
+  for (const [id, state] of Object.entries(cases)) addCompactRun(runs, id, 'x', {}, { state })
+  const before = snapshot(runs)
+  const r = run(runs, ['--compact-state', '--apply'])
+  assert.equal(r.code, 0)
+  assert.deepEqual(snapshot(runs), before)
+  for (const id of Object.keys(cases)) {
+    assert.equal(cById(r)[id].action, 'skipped', id)
+    assert.ok(cById(r)[id].reason, id)
+  }
+  assert.ok(!r.out.includes(secret))
+})
+
+test('symlinked run.state.jsonl pointing outside the run is refused; target untouched', () => {
+  const { root, runs } = fixture()
+  const d = addCompactRun(runs, 'link', 'delivered')
+  const outside = join(root, 'outside.jsonl')
+  const content = multi('delivered')
+  writeFileSync(outside, content)
+  rmSync(join(d, 'run.state.jsonl'))
+  symlinkSync(outside, join(d, 'run.state.jsonl'))
+  const r = run(runs, ['--compact-state', '--apply'])
+  assert.equal(r.code, 0)
+  assert.ok(lstatSync(join(d, 'run.state.jsonl')).isSymbolicLink())
+  assert.equal(readFileSync(outside, 'utf8'), content)
+  assert.ok(!cById(r).link || cById(r).link.action !== 'compacted')
+})
+
+test('workflow revision with a parent is skipped; revision 1 compacts', () => {
+  const { runs } = fixture()
+  const rev = addCompactRun(runs, 'rev', 'delivered', { workflow_revision: { revision: 2, parent_revision_id: 'p' } })
+  addCompactRun(runs, 'rev1', 'delivered', { workflow_revision: { revision: 1, parent_revision_id: null } })
+  const before = stateOf(rev)
+  const r = run(runs, ['--compact-state', '--apply'])
+  assert.equal(cById(r).rev.action, 'skipped')
+  assert.equal(cById(r).rev.reason, 'workflow revision history needed')
+  assert.equal(stateOf(rev), before)
+  assert.equal(cById(r).rev1.action, 'compacted')
+})
+
+test('a write failure leaves the original intact with no leftover temp file', () => {
+  const { runs } = fixture()
+  const d = addCompactRun(runs, 'boom', 'delivered')
+  const before = snapshot(runs)
+  const plan = planCompaction({ runsDir: runs })
+  applyCompaction(plan, { apply: true, hooks: { beforeRename: () => { throw new Error('simulated') } } })
+  assert.equal(plan.items[0].action, 'skipped')
+  assert.deepEqual(snapshot(runs), before)
+  assert.ok(!readdirSync(d).some(n => n.endsWith('.tmp')))
+})
+
+test('compact output never contains home or temp paths, including in text mode and errors', () => {
+  const { root, runs } = fixture()
+  addCompactRun(runs, 'd1', 'delivered')
+  addCompactRun(runs, 'bad', 'x', {}, { state: '{"a":1}\nnot json\n' })
+  const spawn = args => spawnSync(process.execPath, [SCRIPT, ...args], { encoding: 'utf8' })
+  const outs = [
+    spawn(['--runs-dir', runs, '--compact-state', '--json']),
+    spawn(['--runs-dir', runs, '--compact-state', '--apply']),
+    spawn(['--runs-dir', join(root, 'nope'), '--compact-state'])
+  ]
+  assert.match(outs[1].stdout, /state compaction: considered 2/)
+  for (const p of outs) for (const text of [p.stdout, p.stderr]) {
+    assert.ok(!text.includes(root), 'no temp path')
+    assert.ok(!text.includes(homedir()), 'no home path')
+  }
+})
+
+test('compaction works for a run with no worktree directory', () => {
+  const { runs } = fixture()
+  const d = addCompactRun(runs, 'nowt', 'delivered')
+  assert.ok(!existsSync(join(d, 'worktree')))
+  const r = run(runs, ['--compact-state', '--apply'])
+  assert.equal(cById(r).nowt.action, 'compacted')
+  assert.equal(stateOf(d), `${finalOf('delivered')}\n`)
+})
