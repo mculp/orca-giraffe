@@ -825,3 +825,29 @@ test('bundled giraffe-rb reads a compacted terminal run identically (runs + obse
   assert.deepEqual(after.obs.run, before.obs.run)
   assert.deepEqual(after.obs, before.obs)
 })
+
+test('compaction streams large journals and keeps exact final line across read chunks', () => {
+  const { runs } = fixture()
+  const filler = JSON.stringify({ status: 'running', pad: 'é'.repeat(70000) })
+  const finalLine = JSON.stringify({ status: 'delivered', note: 'ü€'.repeat(100) })
+  // ~20 MB of history so lines straddle the 1 MiB read chunks
+  const body = `${filler}\n\n`.repeat(150) + `${finalLine}\n\n`
+  const dir = addRun(runs, 'big', body, { worktree: false })
+  const plan = planCompaction({ runsDir: runs })
+  const [item] = plan.items
+  assert.equal(item.action, 'candidate')
+  assert.equal(item.line_count, 151)
+  assert.equal(item.bytes_before, Buffer.byteLength(body))
+  assert.equal(item.bytes_after, Buffer.byteLength(finalLine) + 1)
+  applyCompaction(plan, { apply: true })
+  assert.equal(readFileSync(join(dir, 'run.state.jsonl'), 'utf8'), `${finalLine}\n`)
+})
+
+test('planCompaction drops final-line text for runs that will not be rewritten', () => {
+  const { runs } = fixture()
+  addRun(runs, 'run1', st('running'), { worktree: false })
+  addRun(runs, 'old', st('delivered', { created_at: '2024-01-01T00:00:00Z' }), { worktree: false })
+  addRun(runs, 'new', st('delivered', { created_at: '2025-01-01T00:00:00Z' }), { worktree: false })
+  const { items } = planCompaction({ runsDir: runs, keepLatest: 1 })
+  for (const i of items) assert.equal(i.finalLine !== null, i.action === 'candidate', i.run_id)
+})

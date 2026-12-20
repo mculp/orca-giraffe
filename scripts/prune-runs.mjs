@@ -2,7 +2,7 @@
 // Prune stale <run_dir>/worktree checkouts of terminal Giraffe runs while keeping
 // run ledgers. Zero dependencies. Dry-run by default.
 import { execFileSync } from 'node:child_process'
-import { closeSync, constants as fsConstants, fsyncSync, lstatSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, unlinkSync, writeSync } from 'node:fs'
+import { closeSync, constants as fsConstants, fsyncSync, lstatSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, rmSync, unlinkSync, writeSync } from 'node:fs'
 import { randomBytes } from 'node:crypto'
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -175,18 +175,54 @@ function needsRevisionHistory(record) {
   return typeof rev.revision === 'number' && rev.revision > 1
 }
 
+// Stream the state journal, counting non-empty lines and keeping only the final one
+// (as an independently owned string) so memory does not grow with journal size.
+function scanStateLines(stateFile) {
+  const fd = openSync(stateFile, 'r')
+  try {
+    const chunk = Buffer.allocUnsafe(1 << 20)
+    let parts = []
+    let total = 0
+    let count = 0
+    let last = null
+    const flush = () => {
+      if (parts.length) {
+        const text = Buffer.concat(parts).toString('utf8')
+        if (text.trim()) { count++; last = text }
+      }
+      parts = []
+    }
+    for (;;) {
+      const n = readSync(fd, chunk, 0, chunk.length, null)
+      if (n === 0) break
+      total += n
+      let start = 0
+      for (let i = 0; i < n; i++) {
+        if (chunk[i] === 0x0a) {
+          if (i > start) parts.push(Buffer.from(chunk.subarray(start, i)))
+          flush()
+          start = i + 1
+        }
+      }
+      if (start < n) parts.push(Buffer.from(chunk.subarray(start, n)))
+    }
+    flush()
+    return { count, last, total }
+  } finally { closeSync(fd) }
+}
+
 // Inspect one run.state.jsonl. Only the final non-empty line is parsed.
 function inspectState(stateFile, eligible) {
-  let buf
-  try { buf = readFileSync(stateFile) } catch { return { reason: 'unreadable state' } }
-  const lines = buf.toString('utf8').split('\n').filter(l => l.trim())
+  let scanned
+  try { scanned = scanStateLines(stateFile) } catch { return { reason: 'unreadable state' } }
+  const lines = { length: scanned.count }
   if (lines.length === 0) return { reason: 'empty state' }
-  const finalLine = lines.at(-1)
+  const finalLine = scanned.last
   let record
   try { record = JSON.parse(finalLine) } catch { return { reason: 'malformed final line' } }
   if (record === null || typeof record !== 'object' || Array.isArray(record)) return { reason: 'final line not an object' }
   if (typeof record.status !== 'string') return { reason: 'missing status' }
-  const base = { record, status: record.status, bytesBefore: buf.length, lineCount: lines.length, finalLine }
+  const base = { record, status: record.status, bytesBefore: scanned.total, lineCount: lines.length, finalLine }
   if (!eligible.has(record.status)) return { ...base, reason: `status ${sanitizeText(record.status)} not eligible` }
   if (lines.length === 1) return { ...base, reason: 'already compact', ranked: true }
   if (needsRevisionHistory(record)) return { ...base, reason: 'workflow revision history needed' }
@@ -223,6 +259,7 @@ export function planCompaction(options = {}) {
       mtimeMs: rst.mtimeMs, runDir, stateFile, finalLine: info.finalLine ?? null, ranked: Boolean(info.ranked)
     })
     const item = items.at(-1)
+    delete info.record
     if (item.reason === 'already compact') item.action = 'skipped'
     if (item.action === 'candidate') {
       item.bytes_after = Buffer.byteLength(item.finalLine) + 1
@@ -234,6 +271,7 @@ export function planCompaction(options = {}) {
       item.action = 'skipped'; item.reason = 'kept by --keep-latest'; item.bytes_after = 0; item.bytes_saved = 0
     }
   })
+  for (const item of items) if (item.action !== 'candidate') item.finalLine = null
   return { runsDir: runsReal, items }
 }
 
