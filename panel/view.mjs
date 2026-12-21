@@ -336,6 +336,9 @@ function pauseGuide(run, preview) {
   ] : info.kind === 'run_limit' ? (info.cap === 'max_loop_ticks' ? [
     'Open Activity to see which transition repeated and resolve the underlying loop before resuming.',
     'If the workflow graph itself needs adjustment, cancel this run, update the workflow in Workflow Studio, and start a fresh run.'
+  ] : (info.cap === 'max_model_calls' || info.cap === 'max_build_attempts') ? [
+    'Inspect Activity, Artifacts, and the worktree to see why ' + (info.step ? title(info.step) : 'the run') + ' reached ' + info.counts + '.',
+    ...resumeGuide(run, info)
   ] : [
     'Inspect Activity, Artifacts, and the worktree to see why ' + (info.step ? title(info.step) : 'the run') + ' reached ' + info.counts + '.',
     'To raise ' + info.cap + ', update .giraffe/config.yml or config/orca.json. Because this run’s limits are frozen, cancel this run and start a fresh run after raising it.'
@@ -351,9 +354,38 @@ function pauseGuide(run, preview) {
   ]
   if (!run.actions?.includes('resume') && !preview) fix.push('Resume is not offered for this snapshot. Restore write access or start a fresh run.')
   fix.push("Resuming keeps this run's journal, worktree and artifacts; nothing is cleared.")
-  box.append(block('How to fix and resume', ...fix.map(text => el('p', 'reason', text)),
+  box.append(block('How to fix and resume', ...fix.map(text => typeof text === 'string' ? el('p', 'reason', text) : text),
     preview ? el('p', 'muted', 'Sample only: Resume is available on local runs.') : null))
   return box
+}
+
+// Largest values the resume command accepts (mirrors the bundled engine's ceilings).
+const RESUME_CEILINGS = { max_model_calls: 500, max_build_attempts: 20 }
+
+function nextLimit(counts, add, fallback, ceiling = Infinity) {
+  const m = /(\d+)\s*\/\s*(\d+)/.exec(String(counts || ''))
+  return Math.min(m ? Number(m[2]) + add : fallback, ceiling)
+}
+
+function resumeGuide(run, info) {
+  const models = info.cap === 'max_model_calls'
+  const ceiling = RESUME_CEILINGS[info.cap]
+  const m = /(\d+)\s*\/\s*(\d+)/.exec(String(info.counts || ''))
+  if (m && Number(m[2]) >= ceiling) {
+    return [
+      info.cap + ' is already at ' + m[2] + ', the most the resume command can set (' + ceiling + '), so it cannot be raised in place.',
+      'To raise it further, cancel this run first, then raise ' + info.cap + ' in the configuration this workspace uses (your configured override, if you set one) and start a fresh run. Changing the configuration before cancelling can prevent this run from being cancelled.'
+    ]
+  }
+  const flag = models ? '--max-model-calls' : '--max-build-attempts'
+  const next = models ? nextLimit(info.counts, 40, 100, ceiling) : nextLimit(info.counts, 2, 7, ceiling)
+  const id = typeof run.run_id === 'string' && /^[\w.-]+$/.test(run.run_id) ? run.run_id : null
+  const path = id ? '.giraffe/runs/' + id + '/run.jsonl' : '<run.jsonl>'
+  return [
+    'You can raise ' + info.cap + ' on this same paused run without cancelling it or starting a fresh run. Run this, then choose Resume:',
+    el('p', 'reason', el('code', 'resume-command', 'bin/giraffe resume ' + flag + ' ' + next + ' ' + path)),
+    'Use the Giraffe executable this panel runs (the bundled engine or your configured override) in place of bin/giraffe, and this run’s journal file in place of the path if your configuration sets a custom runs_dir.'
+  ]
 }
 
 function completionNotice(completion, draft) {
@@ -372,6 +404,47 @@ function completionNotice(completion, draft) {
   if (parts.length) box.append(el('div', 'muted', parts.join(' · ')))
   if (completion.journal) box.append(el('code', 'identifier completion-journal', completion.journal))
   return box
+}
+
+const HOME_PATH_RE = /(?:[A-Za-z]:)?(?:\/(?:Users|home)\/[^\s/'"`)\]]+(?:\/[^\s'"`)\]]*)?|~\/[^\s'"`)\]]*)/g
+
+function warningText(value) {
+  if (typeof value === 'string') return value
+  if (!value || typeof value !== 'object') return ''
+  for (const key of ['summary', 'message', 'detail', 'reviewer']) {
+    if (typeof value[key] === 'string' && value[key].trim()) return value[key]
+  }
+  return ''
+}
+
+function reviewerName(value) {
+  if (typeof value === 'string') return value
+  if (!value || typeof value !== 'object') return ''
+  for (const key of ['name', 'reviewer']) {
+    if (typeof value[key] === 'string' && value[key].trim()) return value[key]
+  }
+  return ''
+}
+
+export function botFeedbackWarnings(run) {
+  const list = v => Array.isArray(v) ? v : []
+  const node = Array.isArray(run?.nodes) ? run.nodes.find(n => n?.id === 'BOT-FEEDBACK') : null
+  const attempt = Array.isArray(node?.attempts) ? node.attempts.at(-1) : null
+  const out = []
+  for (const w of [...list(run?.bot_feedback_warnings), ...list(run?.completion?.bot_feedback_warnings), ...list(attempt?.warnings)]) out.push(warningText(w))
+  for (const r of [...list(run?.timed_out_bot_reviewers), ...list(run?.completion?.timed_out_bot_reviewers), ...list(attempt?.timed_out_bot_reviewers)]) {
+    const name = reviewerName(r).trim()
+    out.push(name ? 'Bot reviewer timed out: ' + name : '')
+  }
+  const seen = new Set()
+  return out.map(t => t.replace(HOME_PATH_RE, '<local path>').trim()).filter(t => t && !seen.has(t) && seen.add(t))
+}
+
+function botFeedbackNotice(run) {
+  const items = botFeedbackWarnings(run)
+  if (!items.length) return null
+  return el('div', 'notice', el('ul', 'doctor-checks', ...items.map(text =>
+    el('li', 'doctor-check warn', icon('alert'), el('div', 'doctor-check-body', text)))))
 }
 
 function summary({ run, preview, error, draft, tab }) {
@@ -430,6 +503,10 @@ function summary({ run, preview, error, draft, tab }) {
     // Artifacts states the stop above its records, so the full guide stays on Workflow and Activity.
     if (tab !== 'Artifacts') header.append(pauseGuide(run, preview))
   } else if (run.error) header.append(el('div', 'notice ' + errorTone(status), run.error))
+  if (tab !== 'Artifacts') {
+    const botNotice = botFeedbackNotice(run)
+    if (botNotice) header.append(botNotice)
+  }
   if (run.cancel_requested && status !== 'cancelled') header.append(el('div', 'notice', 'Cancellation requested'))
   const controls = el('div', 'run-actions')
   for (const [action, text] of [['project_tick', 'Advance schedule'], ['promote', 'Continue to Done'], ['resume', 'Resume'], ['sync', 'Sync'], ['cancel', 'Cancel run']]) {

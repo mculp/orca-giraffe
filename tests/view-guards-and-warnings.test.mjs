@@ -1,0 +1,136 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { inspect } from '../panel/view.mjs'
+import { samples } from '../panel/sample.mjs'
+
+function render(run) {
+  const prev = globalThis.document
+  const make = tag => ({
+    tag: String(tag).toLowerCase(), className: '', dataset: {}, style: {}, attributes: {}, children: [],
+    get childNodes() { return this.children },
+    append(...items) { for (const i of items) if (i != null && i !== false) this.children.push(typeof i === 'object' ? i : { text: String(i) }) },
+    setAttribute(k, v) { this.attributes[k] = String(v) },
+    querySelector(sel) { return walk(this).find(n => sel === 'meter' && n.tag === 'meter') || null }
+  })
+  const walk = (n, acc = []) => { if (n && n.text === undefined) { acc.push(n); (n.children || []).forEach(c => walk(c, acc)) } return acc }
+  const textOf = n => n.text ?? n.children.map(textOf).join('')
+  globalThis.document = { createElement: make, createElementNS: (_n, t) => make(t) }
+  try {
+    const root = inspect({ run, preview: false, tab: 'Workflow' })
+    return { text: textOf(root), codes: walk(root).filter(n => n.tag === 'code').map(textOf) }
+  } finally { globalThis.document = prev }
+}
+
+const base = { ...samples[0], status: 'paused', actions: ['resume', 'cancel'] }
+const paused = (cap, counts, extra = {}) => render({ ...base, ...extra,
+  error: `run stopped at INVESTIGATE: reached ${cap} limit (${counts}); inspect or raise ${cap} before resuming` })
+
+test('max_model_calls shows in-place resume command', () => {
+  const { text, codes } = paused('max_model_calls', '60/60')
+  assert.ok(codes.includes(`bin/giraffe resume --max-model-calls 100 .giraffe/runs/${base.run_id}/run.jsonl`), codes.join('|'))
+  assert.doesNotMatch(text, /cancel this run|limits are frozen/i)
+  assert.doesNotMatch(text, /\/Users\/|\/home\//)
+})
+
+test('max_model_calls computes from limit, falls back, and uses placeholder without run id', () => {
+  assert.ok(paused('max_model_calls', '10/20').codes.includes(`bin/giraffe resume --max-model-calls 60 .giraffe/runs/${base.run_id}/run.jsonl`))
+  assert.ok(paused('max_model_calls', 'many', { run_id: undefined }).codes.includes('bin/giraffe resume --max-model-calls 100 <run.jsonl>'))
+})
+
+test('max_build_attempts shows in-place resume command', () => {
+  const { text, codes } = paused('max_build_attempts', '5/5')
+  assert.ok(codes.includes(`bin/giraffe resume --max-build-attempts 7 .giraffe/runs/${base.run_id}/run.jsonl`))
+  assert.doesNotMatch(text, /cancel this run|limits are frozen/i)
+  assert.ok(paused('max_build_attempts', 'x').codes.some(c => c.includes('--max-build-attempts 7 ')))
+})
+
+test('max_run_seconds keeps the original frozen-limit guidance', () => {
+  const { text, codes } = paused('max_run_seconds', '900/900')
+  assert.match(text, /limits are frozen, cancel this run and start a fresh run/)
+  assert.ok(!codes.some(c => c.includes('bin/giraffe resume')))
+})
+
+test('max_loop_ticks guidance is unchanged', () => {
+  const { text } = paused('max_loop_ticks', '200/200')
+  assert.match(text, /resolve the underlying loop before resuming/)
+  assert.doesNotMatch(text, /bin\/giraffe resume/)
+})
+
+test('fix_round_limit guidance is unchanged', () => {
+  const { text, codes } = render({ ...base, error: 'run stopped at BUILD: fix-round limit reached after 3 rounds' })
+  assert.match(text, /choose Resume to run one more reviewed fix round/)
+  assert.match(text, /max_fix_rounds itself must be raised/)
+  assert.match(text, /cancel this run and start a fresh run with the updated configuration/)
+  assert.ok(!codes.some(c => c.includes('bin/giraffe resume')))
+})
+
+test('sandbox guidance is unchanged', () => {
+  const { text, codes } = render({ ...base, error: 'Claude BUILD sandbox failed: write denied (BUILD sandbox blocked access to a path)' })
+  assert.match(text, /Add required write paths to shell_writes or allowed hosts to shell_domains/)
+  assert.match(text, /set "build_sandbox": "off" in your config/)
+  assert.ok(!codes.some(c => c.includes('bin/giraffe resume')))
+})
+
+// Bot feedback warnings.
+function renderTab(run, tab) {
+  const prev = globalThis.document
+  const make = tag => ({
+    tag: String(tag).toLowerCase(), className: '', dataset: {}, style: {}, attributes: {}, children: [],
+    get childNodes() { return this.children },
+    append(...items) { for (const i of items) if (i != null && i !== false) this.children.push(typeof i === 'object' ? i : { text: String(i) }) },
+    setAttribute(k, v) { this.attributes[k] = String(v) },
+    querySelector(sel) { return walk(this).find(n => sel === 'meter' && n.tag === 'meter') || null }
+  })
+  const walk = (n, acc = []) => { if (n && n.text === undefined) { acc.push(n); (n.children || []).forEach(c => walk(c, acc)) } return acc }
+  const textOf = n => n.text ?? n.children.map(textOf).join('')
+  globalThis.document = { createElement: make, createElementNS: (_n, t) => make(t) }
+  try {
+    const root = inspect({ run, preview: false, tab })
+    const all = walk(root)
+    return { text: textOf(root), items: all.filter(n => /doctor-check warn/.test(n.className)).map(textOf), tags: all.map(n => n.tag),
+      lists: all.filter(n => /doctor-checks/.test(n.className)).length, notices: all.filter(n => /(^|\s)notice(\s|$)/.test(n.className)).length }
+  } finally { globalThis.document = prev }
+}
+
+test('bot warnings render deduped, scrubbed, as literal text', () => {
+  const nodes = [{ id: 'BOT-FEEDBACK', artifacts: [], attempts: [{ warnings: ['Account notice'], timed_out_bot_reviewers: ['rev-b'] }] }]
+  const run = { ...samples[0], nodes: [...samples[0].nodes.filter(n => n.id !== 'BOT-FEEDBACK'), ...nodes],
+    bot_feedback_warnings: ['Account notice', { message: 'see /Users/example/x/y and ~/secret' }, { detail: '<img src=x onerror=alert(1)>' }, '  '],
+    completion: { bot_feedback_warnings: ['Account notice'], timed_out_bot_reviewers: [{ reviewer: 'rev-a' }] },
+    timed_out_bot_reviewers: ['rev-a'] }
+  const { items, text, tags } = renderTab(run, 'Workflow')
+  assert.deepEqual(items, ['Account notice', 'see <local path> and <local path>', '<img src=x onerror=alert(1)>', 'Bot reviewer timed out: rev-a', 'Bot reviewer timed out: rev-b'])
+  assert.doesNotMatch(text, /example|secret/)
+  assert.ok(!tags.includes('img') && !tags.includes('script'))
+  assert.equal(renderTab(run, 'Artifacts').items.length, 0)
+})
+
+test('no bot warning notice when absent or empty', () => {
+  const control = renderTab({ ...samples[0], bot_feedback_warnings: ['control warning'] }, 'Workflow')
+  assert.deepEqual(control.items, ['control warning'])
+  const baseline = renderTab({ ...samples[0] }, 'Workflow')
+  assert.equal(control.lists, baseline.lists + 1)
+  assert.equal(control.notices, baseline.notices + 1)
+  for (const extra of [{}, { bot_feedback_warnings: [], timed_out_bot_reviewers: [''], completion: {} }, { bot_feedback_warnings: 'nope' }]) {
+    const r = renderTab({ ...samples[0], ...extra }, 'Workflow')
+    assert.equal(r.items.length, 0)
+    assert.equal(r.lists, baseline.lists)
+    assert.equal(r.notices, baseline.notices)
+  }
+})
+
+test('resume suggestions are capped at the engine ceilings and omitted at them', () => {
+  assert.ok(paused('max_model_calls', '480/480').codes.some(c => c.includes('--max-model-calls 500 ')))
+  assert.ok(paused('max_build_attempts', '19/19').codes.some(c => c.includes('--max-build-attempts 20 ')))
+  for (const [cap, counts] of [['max_model_calls', '500/500'], ['max_model_calls', '620/620'], ['max_build_attempts', '20/20']]) {
+    const { text, codes } = paused(cap, counts)
+    assert.ok(!codes.some(c => c.includes('bin/giraffe resume')), cap)
+    assert.match(text, /already at/)
+    assert.match(text, /cancel this run first, then raise .* in the configuration this workspace uses \(your configured override/)
+    assert.doesNotMatch(text, /config\/orca\.json|\.giraffe\/config\.yml|then cancel this run and start/)
+  }
+})
+
+test('resume guide tells operators to substitute their executable and journal path', () => {
+  assert.match(paused('max_model_calls', '60/60').text, /in place of bin\/giraffe[\s\S]*custom runs_dir/)
+})
