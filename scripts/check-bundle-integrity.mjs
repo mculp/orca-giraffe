@@ -172,6 +172,18 @@ function checkPrivacy(repo) {
   return result('privacy_wall', v, `no leaked paths or private ticket prefixes (${files.length} files)`, 'leaked home path or private ticket prefix found', { scanned: files.length, skipped })
 }
 
+const PROBE_TAG = '@@host-gem@@ '
+const LOAD_PROBE = `at_exit do
+  %w[${RUNTIME_GEMS.join(' ')}].each do |g|
+    $LOADED_FEATURES.each do |f|
+      next unless f.include?("/#{g}") && f =~ %r{/gems/#{g}-[^/]+/lib/}
+      $stderr.puts "${PROBE_TAG}#{g}"
+    end
+  end
+end
+$0 = ARGV[0]
+load ARGV.shift`
+
 function bootEnv(repo) {
   const src = process.env
   const libs = [join(repo, 'vendor/giraffe-rb/lib'), ...RUNTIME_GEMS.map(g => join(repo, 'vendor/gems', g, 'lib'))]
@@ -198,11 +210,23 @@ async function checkBoot(repo) {
   if (!ruby) { try { ruby = await discoverRuby() } catch { ruby = null } }
   if (!ruby) return failWith('no suitable Ruby 3.3+ was found')
   const bin = join(repo, 'vendor/giraffe-rb/bin/giraffe')
-  const r = spawnSync(ruby, [bin, 'init', '--dir', repo, '--json'], {
+  const libDirs = [join(repo, 'vendor/giraffe-rb/lib'), ...RUNTIME_GEMS.map(g => join(repo, 'vendor/gems', g, 'lib'))]
+  const missing = libDirs.filter(d => !lstatOrNull(d)?.isDirectory()).map(d => rel(repo, d))
+  if (missing.length) return failWith('bundled library directories are missing', { violations: missing })
+  // Run the launcher through a wrapper that reports any runtime gem loaded from outside the
+  // vendored tree, so host-installed gems cannot mask an incomplete bundle.
+  const r = spawnSync(ruby, ['-e', LOAD_PROBE, bin, 'init', '--dir', repo, '--json'], {
     env: bootEnv(repo), encoding: 'utf8', timeout: 120000, maxBuffer: 16 * 1024 * 1024, shell: false,
   })
+  const stderrLines = (r.stderr || '').split('\n')
+  const hostLoaded = stderrLines.filter(l => l.startsWith(PROBE_TAG)).map(l => l.slice(PROBE_TAG.length))
+  r.stderr = stderrLines.filter(l => !l.startsWith(PROBE_TAG)).join('\n')
   if (r.error) return failWith(`bundled giraffe could not run: ${scrub(r.error.code || r.error.message)}`)
   if (r.status !== 0) return failWith(`bundled giraffe exited with status ${r.status}`, { stderr: scrub((r.stderr || '').trim().split('\n').slice(-3).join(' ')) })
+  if (hostLoaded.length) {
+    const names = [...new Set(hostLoaded)].sort()
+    return failWith(`runtime gems loaded from outside vendor/gems: ${names.join(', ')}`, { violations: names })
+  }
   let data
   try { data = JSON.parse(r.stdout) } catch { return failWith('bundled giraffe produced invalid JSON') }
   if (data?.ok !== true) return failWith('bundled giraffe reported ok !== true')

@@ -49,6 +49,8 @@ const fixture = ({ rev = SHA, manifest = SHA, stub = STUB_OK } = {}) => {
   if (manifest !== null) put(repo, 'vendor/manifest.json', JSON.stringify({ core_revision: manifest }))
   if (stub !== null) put(repo, 'vendor/giraffe-rb/bin/giraffe', stub)
   mkdirSync(join(repo, 'vendor/gems'), { recursive: true })
+  mkdirSync(join(repo, 'vendor/giraffe-rb/lib'), { recursive: true })
+  for (const g of ['json_schemer', 'hana', 'regexp_parser', 'simpleidn']) mkdirSync(join(repo, 'vendor/gems', g, 'lib'), { recursive: true })
   return repo
 }
 // Test tokens are assembled at runtime so this file never matches its own scan.
@@ -171,6 +173,27 @@ puts '{"ok":true,"detected":{"stack":"orca_plugin"}}'
   assert.equal(c.ok, true, JSON.stringify(c))
   assert.equal(c.details.stack, 'orca_plugin')
   noLeaks(r, repo)
+})
+
+test('clean_rubylib_boot fails when a vendored gem lib dir is missing, even if the host has it', { skip }, () => {
+  const repo = fixture()
+  rmSync(join(repo, 'vendor/gems/hana'), { recursive: true })
+  const r = run(['--repo', repo, '--json'])
+  const c = check(r, 'clean_rubylib_boot')
+  assert.equal(c.ok, false)
+  assert.match(c.summary, /missing/)
+  assert.deepEqual(c.details.violations, ['vendor/gems/hana/lib'])
+  noLeaks(r, repo)
+})
+
+test('clean_rubylib_boot fails when a runtime gem loads from outside vendor/gems', { skip }, () => {
+  const hostLib = tmp()
+  put(hostLib, 'gems/hana-9.9.9/lib/hana_stub.rb', '')
+  const stub = `#!/usr/bin/env ruby\n$LOADED_FEATURES << ${JSON.stringify(join(hostLib, 'gems/hana-9.9.9/lib/hana_stub.rb'))}\nputs '{"ok":true,"detected":{"stack":"orca_plugin"}}'\n`
+  const { r, c, repo } = boot(stub)
+  assert.equal(c.ok, false)
+  assert.match(c.summary, /outside vendor\/gems: hana/)
+  noLeaks(r, repo, hostLib)
 })
 
 test('clean_rubylib_boot fails for non-zero exit, ok:true with stack ruby, and invalid output', { skip }, () => {
