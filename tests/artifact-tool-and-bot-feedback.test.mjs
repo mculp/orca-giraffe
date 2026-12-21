@@ -90,3 +90,23 @@ test('bot_feedback other overall is muted; absent overall has no banner', () => 
   assert.match(r.text, /Pending review/)
   assert.ok(!render({ family: 'bot_feedback', content: { pr_number: 1 } }).all.some(n => /reader-outcome/.test(n.className || '')))
 })
+
+test('top-level tool fields: extras visible once, pass/summary not duplicated as rows', () => {
+  const r = render({ family: 'tool_result', content: {
+    pass: true, summary: 'all good', tool: 'checker', tool_version: '1.2.3',
+    evidence_sha256: 'deadbeef01', diagnostics: 'diag-line'
+  } })
+  assert.match(r.text, /Tool check passed/)
+  for (const s of ['all good', 'checker', '1.2.3', 'deadbeef01', 'diag-line']) {
+    assert.equal(r.text.split(s).length - 1, 1, s + ' appears once')
+  }
+})
+
+test('verification and generic records still render', () => {
+  const v = render({ family: 'verification', content: { failures: 0, checks: [{ label: 'bin/test', exit_code: 0 }] } })
+  assert.match(v.text, /bin\/test/)
+  assert.ok(!/Tool check|Bot review/.test(v.text))
+  const g = render({ family: 'other', content: { note: 'hello-generic' } })
+  assert.match(g.text, /hello-generic/)
+  assert.ok(!/Tool check|Bot review/.test(g.text))
+})
