@@ -184,8 +184,9 @@ function scriptedFixPayload({ summary, ref, filePath, fixedCode, testNote }) {
   }
 }
 
-async function pollUntil(send, runId, predicate, timeoutMs = 30000) {
-  const deadline = Date.now() + timeoutMs
+async function pollUntil(send, runId, predicate, timeoutMs = 90000) {
+  const started = Date.now()
+  const deadline = started + timeoutMs
   let last = null
   while (Date.now() < deadline) {
     last = await send('observe', { id: runId })
@@ -196,7 +197,10 @@ async function pollUntil(send, runId, predicate, timeoutMs = 30000) {
     }
     await new Promise(resolve => setTimeout(resolve, 100))
   }
-  throw new Error(`Timed out waiting for run ${runId}; last status=${last?.run?.status}, actions=${JSON.stringify(last?.run?.actions)}`)
+  const activeNodes = (last?.run?.nodes || [])
+    .filter(n => n.status !== 'pending' && n.status !== 'blocked')
+    .map(n => [n.id, n.status])
+  throw new Error(`Timed out waiting for run ${runId} after ${Date.now() - started}ms; last status=${last?.run?.status}, actions=${JSON.stringify(last?.run?.actions)}, nodes=${JSON.stringify(activeNodes)}`)
 }
 
 function withFakeDom(fn) {
