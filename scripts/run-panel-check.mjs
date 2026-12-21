@@ -66,7 +66,7 @@ export function parseArgs(argv = []) {
       throw new Error(`unknown argument: ${arg}\n${USAGE}`)
     }
     if (!/^\d+$/.test(raw) || Number(raw) > MAX_RETRIES) {
-      throw new Error(`invalid --retries value "${raw}": must be an integer from 0 to ${MAX_RETRIES}\n${USAGE}`)
+      throw new Error(`invalid --retries value "${raw}": must be a whole number from 0 to ${MAX_RETRIES}\n${USAGE}`)
     }
     opts.retries = Number(raw)
   }
