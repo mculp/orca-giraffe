@@ -56,7 +56,7 @@ test('normalizeWarnings: preview first, fallback, no merge, dedupe, skip blanks'
 
 test('normalizeWarnings: structured entries, detail equal to summary dropped, home paths scrubbed', () => {
   const [a, b] = normalizeWarnings({ warnings: [
-    { message: 'Same', detail: 'Same', fix: 'Edit /Users/jane/proj/.gitignore' },
+    { message: 'Same', detail: 'Same', fix: 'Edit /Users/alice/proj/.gitignore' },
     { summary: 'See ~/x/y and /home/bob/z and .giraffe/ in .gitignore', detail: 'C' }
   ] })
   assert.deepEqual(a, { summary: 'Same', fix: 'Edit <local path>' })
