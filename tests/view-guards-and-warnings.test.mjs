@@ -65,6 +65,18 @@ test('max_run_seconds suggestion clears a long overrun and respects the ceiling'
   }
 })
 
+test('a restored read-only run is never offered a resume command', () => {
+  for (const [cap, counts] of [['max_run_seconds', '900s/900.0s'], ['max_model_calls', '60/60']]) {
+    const { text, codes } = paused(cap, counts, { inspection: { read_only: true }, actions: [] })
+    assert.ok(!codes.some(c => c.startsWith('bin/giraffe resume')), cap)
+    assert.match(text, /restored copy is read-only/)
+  }
+})
+
+test('unreserved spend is not rounded twice', () => {
+  assert.match(render({ ...samples[0], charged_usd: 0.12496, reserved_usd: 0 }).text, /Run budget\$0\.12 /)
+})
+
 const footerText = extra => render({ ...samples[0], budget_usd: 25, ...extra }).text
 
 test('footer separates settled spend from held reservations', () => {

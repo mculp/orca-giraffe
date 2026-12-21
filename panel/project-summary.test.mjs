@@ -114,3 +114,12 @@ test('inspect shows the summary for a preset project and leaves other runs alone
   assert.doesNotMatch(body(samples[0]), /Stack ·|Prototype ·/)
   assert.doesNotMatch(body({ ...samples[0], kind: 'project', children: [row('MS-1', { kind: 'milestone' })], needs_attention: { count: 0 } }), /Stack ·|Prototype ·/)
 })
+
+test('pending stack tickets follow launch order, blockers first', () => {
+  const { rows } = view(stack({ children: [
+    row('DEMO-3', { child_run_id: 'run-3', run_state: 'running' }),
+    row('DEMO-1', { waiting_on: 'DEMO-2 (requires merged), DEMO-3 (requires merged)' }),
+    row('DEMO-2', { waiting_on: 'DEMO-3 (requires merged)' }),
+    row('DEMO-4', { waiting_on: 'waiting to start' })] }))
+  assert.deepEqual(rows.map(r => r.slice(0, 6)), ['DEMO-3', 'DEMO-2', 'DEMO-1', 'DEMO-4'])
+})

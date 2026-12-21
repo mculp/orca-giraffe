@@ -418,6 +418,10 @@ function runTimeResume(run, info) {
 }
 
 function resumeGuide(run, info) {
+  // The engine refuses every write to a restored journal.
+  if (run.inspection?.read_only) {
+    return ['This restored copy is read-only and cannot be resumed. Resume the original run on the machine that owns it, or start a fresh run.']
+  }
   if (info.cap === 'max_run_seconds') return runTimeResume(run, info)
   const models = info.cap === 'max_model_calls'
   const ceiling = RESUME_CEILINGS[info.cap]
@@ -439,7 +443,7 @@ const amount = value => typeof value === 'number' && Number.isFinite(value) && v
 export function costSplit(run) {
   const reserved = amount(run?.reserved_usd) ?? 0
   const charged = amount(run?.charged_usd) ?? 0
-  const settled = amount(run?.settled_usd) ?? Math.max(0, Math.round((charged - reserved) * 1e4) / 1e4)
+  const settled = amount(run?.settled_usd) ?? Math.max(0, charged - reserved)
   return { settled, reserved }
 }
 

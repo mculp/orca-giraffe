@@ -55,6 +55,21 @@ function baseText(row, previous, mode) {
   return ''
 }
 
+// The rollup lists unlaunched tickets by ID. Put them in the order the stack launches them:
+// the first one with no unlaunched blocker, as named in its waiting_on text.
+export function stackOrder(rows) {
+  const ordered = rows.filter(row => row.child_run_id)
+  let pending = rows.filter(row => !row.child_run_id)
+  const blockers = row => [...string(row.waiting_on).matchAll(/(?:^|, )([^\s,]+) \(requires [^)]*\)/g)].map(m => m[1])
+  while (pending.length) {
+    const waiting = new Set(pending.map(row => row.node))
+    const next = pending.find(row => !blockers(row).some(id => waiting.has(id))) || pending[0]
+    ordered.push(next)
+    pending = pending.filter(row => row !== next)
+  }
+  return ordered
+}
+
 const pill = status => el('span', 'badge ' + status, names[status] || title(status))
 
 function alertBox(tone, heading, messages) {
@@ -93,7 +108,7 @@ function childRow(run, row, { previous, mode, errors }) {
 export function projectSummaryView(run) {
   const mode = projectMode(run)
   if (!mode) return null
-  const rows = run.children || []
+  const rows = mode === 'stack' ? stackOrder(run.children || []) : run.children || []
   const count = rows.length
   const badgeText = mode === 'prototype' ? 'Prototype · 1 PR' : 'Stack' + (count ? ' · ' + count + (count === 1 ? ' PR' : ' PRs') : '')
   const root = el('section', 'children project-summary',
