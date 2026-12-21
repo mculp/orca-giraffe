@@ -195,3 +195,13 @@ test('Worktree manifest reader renders hydrated dependencies, setup commands, an
     assert.equal(openSections.length, 2, 'both Hydrated dependencies and Setup commands open by default')
   })
 })
+
+test('cost fields read as money with settled and held spend named apart', async () => {
+  await withFakeDom(({ textOf }) => {
+    const text = textOf(readable({ family: 'run_stats', content: { settled_usd: 7.8, reserved_usd: 2, charged_usd: 0.0041, note_usd: 'n/a' } }))
+    assert.match(text, /Settled spend\$7\.80/)
+    assert.match(text, /Reserved \(held\)\$2\.00/)
+    assert.match(text, /Charged\$0\.0041/)
+    assert.match(text, /n\/a/)
+  })
+})
