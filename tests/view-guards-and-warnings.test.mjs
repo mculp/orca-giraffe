@@ -87,7 +87,8 @@ function renderTab(run, tab) {
   try {
     const root = inspect({ run, preview: false, tab })
     const all = walk(root)
-    return { text: textOf(root), items: all.filter(n => /doctor-check warn/.test(n.className)).map(textOf), tags: all.map(n => n.tag) }
+    return { text: textOf(root), items: all.filter(n => /doctor-check warn/.test(n.className)).map(textOf), tags: all.map(n => n.tag),
+      lists: all.filter(n => /doctor-checks/.test(n.className)).length, notices: all.filter(n => /(^|\s)notice(\s|$)/.test(n.className)).length }
   } finally { globalThis.document = prev }
 }
 
@@ -105,7 +106,15 @@ test('bot warnings render deduped, scrubbed, as literal text', () => {
 })
 
 test('no bot warning notice when absent or empty', () => {
+  const control = renderTab({ ...samples[0], bot_feedback_warnings: ['control warning'] }, 'Workflow')
+  assert.deepEqual(control.items, ['control warning'])
+  const baseline = renderTab({ ...samples[0] }, 'Workflow')
+  assert.equal(control.lists, baseline.lists + 1)
+  assert.equal(control.notices, baseline.notices + 1)
   for (const extra of [{}, { bot_feedback_warnings: [], timed_out_bot_reviewers: [''], completion: {} }, { bot_feedback_warnings: 'nope' }]) {
-    assert.equal(renderTab({ ...samples[0], ...extra }, 'Workflow').items.length, 0)
+    const r = renderTab({ ...samples[0], ...extra }, 'Workflow')
+    assert.equal(r.items.length, 0)
+    assert.equal(r.lists, baseline.lists)
+    assert.equal(r.notices, baseline.notices)
   }
 })
