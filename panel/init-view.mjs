@@ -10,13 +10,17 @@ const STACK_LABELS = {
   go: 'Go',
   rust: 'Rust',
   elixir: 'Elixir',
+  orca_plugin: 'Orca plugin',
   unknown: 'Repository'
 }
 
 export function formatStack(stack) {
   const key = String(stack || '').trim().toLowerCase()
   if (!key) return 'Repository'
-  return STACK_LABELS[key] || key.charAt(0).toUpperCase() + key.slice(1)
+  if (STACK_LABELS[key]) return STACK_LABELS[key]
+  const words = key.replace(/[_-]+/g, ' ').trim()
+  if (!words) return 'Repository'
+  return words.charAt(0).toUpperCase() + words.slice(1)
 }
 
 export function formatCommand(argv) {
