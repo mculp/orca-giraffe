@@ -139,9 +139,67 @@ function verification(record) {
   return [...items, ...fields(ordered, true, ctx)]
 }
 
+const HOME_PATH_RE = /(?:[A-Za-z]:)?(?:\/(?:Users|home)\/[^\s/'"`)\]]+(?:\/[^\s'"`)\]]*)?|~\/[^\s'"`)\]]*)/g
+
+function scrubText(value) {
+  return typeof value === 'string' ? value.replace(HOME_PATH_RE, '<local path>').trim() : ''
+}
+
+function uniqueLines(value) {
+  const list = Array.isArray(value) ? value : value == null ? [] : [value]
+  const seen = new Set()
+  return list.map(scrubText).filter(t => t && !seen.has(t) && seen.add(t))
+}
+
+const isPlain = value => value != null && typeof value === 'object' && !Array.isArray(value)
+
+function isToolResult(record) {
+  if (record.family === 'tool_result' || record.family === 'tool_output') return true
+  if (record.family === 'verification' || record.family === 'bot_feedback') return false
+  const content = record.content
+  return isPlain(content) && (typeof content.pass === 'boolean' || (isPlain(content.outputs) && typeof content.outputs.pass === 'boolean'))
+}
+
+function toolResult(record, ctx) {
+  const content = isPlain(record.content) ? record.content : {}
+  const wrapped = isPlain(content.outputs)
+  const handled = ['pass', 'summary', 'errors', 'warnings']
+  const pick = key => wrapped && key in content.outputs ? content.outputs[key] : content[key]
+  const pass = pick('pass')
+  const items = []
+  if (typeof pass === 'boolean') {
+    items.push(pass ? el('div', 'reader-outcome current', icon('check'), 'Tool check passed') :
+      el('div', 'reader-outcome failed', icon('close'), 'Tool check failed'))
+  }
+  const summary = scrubText(pick('summary'))
+  if (summary) items.push(field('summary', summary))
+  const errors = uniqueLines(pick('errors'))
+  if (errors.length) {
+    const details = el('details', 'reader-section',
+      el('summary', '', icon('arrow'), 'Errors', el('span', 'count', String(errors.length))),
+      el('ul', '', ...errors.map(line => el('li', 'reader-item', line))))
+    details.open = true
+    items.push(details)
+  }
+  const warnings = uniqueLines(pick('warnings'))
+  if (warnings.length) {
+    items.push(el('div', 'notice', el('ul', 'doctor-checks', ...warnings.map(line =>
+      el('li', 'doctor-check warn', icon('alert'), el('div', 'doctor-check-body', line))))))
+  }
+  const rest = {}
+  for (const [key, value] of Object.entries(content)) {
+    if (key === 'outputs' && wrapped) {
+      const extra = Object.fromEntries(Object.entries(value).filter(([k]) => !handled.includes(k)))
+      if (Object.keys(extra).length) rest.outputs = extra
+    } else if (!handled.includes(key)) rest[key] = value
+  }
+  return [...items, ...fields(rest, true, ctx)]
+}
+
 export function readable(record) {
   const ctx = { path: '', truncated: record.truncated || {}, clauseStatements: record.clause_statements || {}, openAll: record.family === 'worktree_manifest' }
-  const items = record.family === 'verification' ? verification(record) : fields(record.content, true, ctx)
+  const items = record.family === 'verification' ? verification(record) :
+    isToolResult(record) ? toolResult(record, ctx) : fields(record.content, true, ctx)
   return el('div', 'reader-fields', ...(items.length ? items : [el('p', 'hint', 'No further details recorded.')]))
 }
 
