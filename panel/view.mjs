@@ -336,6 +336,10 @@ function pauseGuide(run, preview) {
   ] : info.kind === 'run_limit' ? (info.cap === 'max_loop_ticks' ? [
     'Open Activity to see which transition repeated and resolve the underlying loop before resuming.',
     'If the workflow graph itself needs adjustment, cancel this run, update the workflow in Workflow Studio, and start a fresh run.'
+  ] : (info.cap === 'max_model_calls' || info.cap === 'max_build_attempts') ? [
+    'Inspect Activity, Artifacts, and the worktree to see why ' + (info.step ? title(info.step) : 'the run') + ' reached ' + info.counts + '.',
+    'You can raise ' + info.cap + ' on this same paused run without cancelling it or starting a fresh run. Run this from the repository, then choose Resume:',
+    resumeCommand(run, info)
   ] : [
     'Inspect Activity, Artifacts, and the worktree to see why ' + (info.step ? title(info.step) : 'the run') + ' reached ' + info.counts + '.',
     'To raise ' + info.cap + ', update .giraffe/config.yml or config/orca.json. Because this run’s limits are frozen, cancel this run and start a fresh run after raising it.'
@@ -351,9 +355,23 @@ function pauseGuide(run, preview) {
   ]
   if (!run.actions?.includes('resume') && !preview) fix.push('Resume is not offered for this snapshot. Restore write access or start a fresh run.')
   fix.push("Resuming keeps this run's journal, worktree and artifacts; nothing is cleared.")
-  box.append(block('How to fix and resume', ...fix.map(text => el('p', 'reason', text)),
+  box.append(block('How to fix and resume', ...fix.map(text => typeof text === 'string' ? el('p', 'reason', text) : text),
     preview ? el('p', 'muted', 'Sample only: Resume is available on local runs.') : null))
   return box
+}
+
+function nextLimit(counts, add, fallback) {
+  const m = /(\d+)\s*\/\s*(\d+)/.exec(String(counts || ''))
+  return m ? Number(m[2]) + add : fallback
+}
+
+function resumeCommand(run, info) {
+  const models = info.cap === 'max_model_calls'
+  const flag = models ? '--max-model-calls' : '--max-build-attempts'
+  const next = models ? nextLimit(info.counts, 40, 100) : nextLimit(info.counts, 2, 7)
+  const id = typeof run.run_id === 'string' && /^[\w.-]+$/.test(run.run_id) ? run.run_id : null
+  const path = id ? '.giraffe/runs/' + id + '/run.jsonl' : '<run.jsonl>'
+  return el('p', 'reason', el('code', 'resume-command', 'bin/giraffe resume ' + flag + ' ' + next + ' ' + path))
 }
 
 function completionNotice(completion, draft) {

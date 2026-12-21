@@ -1,0 +1,57 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { inspect } from '../panel/view.mjs'
+import { samples } from '../panel/sample.mjs'
+
+function render(run) {
+  const prev = globalThis.document
+  const make = tag => ({
+    tag: String(tag).toLowerCase(), className: '', dataset: {}, style: {}, attributes: {}, children: [],
+    get childNodes() { return this.children },
+    append(...items) { for (const i of items) if (i != null && i !== false) this.children.push(typeof i === 'object' ? i : { text: String(i) }) },
+    setAttribute(k, v) { this.attributes[k] = String(v) },
+    querySelector(sel) { return walk(this).find(n => sel === 'meter' && n.tag === 'meter') || null }
+  })
+  const walk = (n, acc = []) => { if (n && n.text === undefined) { acc.push(n); (n.children || []).forEach(c => walk(c, acc)) } return acc }
+  const textOf = n => n.text ?? n.children.map(textOf).join('')
+  globalThis.document = { createElement: make, createElementNS: (_n, t) => make(t) }
+  try {
+    const root = inspect({ run, preview: false, tab: 'Workflow' })
+    return { text: textOf(root), codes: walk(root).filter(n => n.tag === 'code').map(textOf) }
+  } finally { globalThis.document = prev }
+}
+
+const base = { ...samples[0], status: 'paused', actions: ['resume', 'cancel'] }
+const paused = (cap, counts, extra = {}) => render({ ...base, ...extra,
+  error: `run stopped at INVESTIGATE: reached ${cap} limit (${counts}); inspect or raise ${cap} before resuming` })
+
+test('max_model_calls shows in-place resume command', () => {
+  const { text, codes } = paused('max_model_calls', '60/60')
+  assert.ok(codes.includes(`bin/giraffe resume --max-model-calls 100 .giraffe/runs/${base.run_id}/run.jsonl`), codes.join('|'))
+  assert.doesNotMatch(text, /cancel this run|limits are frozen/i)
+  assert.doesNotMatch(text, /\/Users\/|\/home\//)
+})
+
+test('max_model_calls computes from limit, falls back, and uses placeholder without run id', () => {
+  assert.ok(paused('max_model_calls', '10/20').codes.includes(`bin/giraffe resume --max-model-calls 60 .giraffe/runs/${base.run_id}/run.jsonl`))
+  assert.ok(paused('max_model_calls', 'many', { run_id: undefined }).codes.includes('bin/giraffe resume --max-model-calls 100 <run.jsonl>'))
+})
+
+test('max_build_attempts shows in-place resume command', () => {
+  const { text, codes } = paused('max_build_attempts', '5/5')
+  assert.ok(codes.includes(`bin/giraffe resume --max-build-attempts 7 .giraffe/runs/${base.run_id}/run.jsonl`))
+  assert.doesNotMatch(text, /cancel this run|limits are frozen/i)
+  assert.ok(paused('max_build_attempts', 'x').codes.some(c => c.includes('--max-build-attempts 7 ')))
+})
+
+test('max_run_seconds keeps the original frozen-limit guidance', () => {
+  const { text, codes } = paused('max_run_seconds', '900/900')
+  assert.match(text, /limits are frozen, cancel this run and start a fresh run/)
+  assert.ok(!codes.some(c => c.includes('bin/giraffe resume')))
+})
+
+test('max_loop_ticks guidance is unchanged', () => {
+  const { text } = paused('max_loop_ticks', '200/200')
+  assert.match(text, /resolve the underlying loop before resuming/)
+  assert.doesNotMatch(text, /bin\/giraffe resume/)
+})
