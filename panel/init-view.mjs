@@ -10,13 +10,17 @@ const STACK_LABELS = {
   go: 'Go',
   rust: 'Rust',
   elixir: 'Elixir',
+  orca_plugin: 'Orca plugin',
   unknown: 'Repository'
 }
 
 export function formatStack(stack) {
   const key = String(stack || '').trim().toLowerCase()
   if (!key) return 'Repository'
-  return STACK_LABELS[key] || key.charAt(0).toUpperCase() + key.slice(1)
+  if (STACK_LABELS[key]) return STACK_LABELS[key]
+  const words = key.replace(/[_-]+/g, ' ').trim()
+  if (!words) return 'Repository'
+  return words.charAt(0).toUpperCase() + words.slice(1)
 }
 
 export function formatCommand(argv) {
@@ -89,6 +93,69 @@ function doctorSummaryNode(doctor) {
   return list
 }
 
+const HOME_PATH_RE = /(?:[A-Za-z]:)?(?:\/(?:Users|home)\/[^\s/'"`)\]]+(?:\/[^\s'"`)\]]*)?|~\/[^\s'"`)\]]*)/g
+
+function scrubHomePaths(text) {
+  return text.replace(HOME_PATH_RE, '<local path>')
+}
+
+function warningText(raw) {
+  if (typeof raw !== 'string' || !raw.trim()) return ''
+  return scrubHomePaths(cleanErrorText(raw)).trim()
+}
+
+function normalizeEntry(entry) {
+  if (typeof entry === 'string') {
+    const text = warningText(entry)
+    return text ? { text } : null
+  }
+  if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return null
+  const fields = [warningText(entry.summary) || warningText(entry.message), warningText(entry.detail), warningText(entry.fix)]
+  const parts = fields.filter(Boolean)
+  if (!parts.length) return null
+  const lead = parts[0]
+  const out = { summary: lead }
+  if (fields[1] && fields[0] && fields[1] !== lead) out.detail = fields[1]
+  if (fields[2] && fields[2] !== lead) out.fix = fields[2]
+  return out
+}
+
+function usableList(list) {
+  return Array.isArray(list) && list.some(item => normalizeEntry(item))
+}
+
+export function normalizeWarnings(preview, state) {
+  const source = usableList(preview?.warnings) ? preview.warnings
+    : (usableList(state?.initWarnings) ? state.initWarnings : [])
+  const seen = new Set()
+  const out = []
+  for (const item of source) {
+    const entry = normalizeEntry(item)
+    if (!entry) continue
+    const key = entry.text ?? entry.summary
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push(entry)
+  }
+  return out
+}
+
+export function warningsNode(warnings) {
+  if (!Array.isArray(warnings) || !warnings.length) return null
+  const list = el('ul', 'doctor-checks init-warnings')
+  for (const w of warnings) {
+    if (!w) continue
+    const body = typeof w.text === 'string'
+      ? el('div', 'doctor-check-body', el('strong', '', w.text))
+      : el('div', 'doctor-check-body',
+        el('strong', '', w.summary),
+        w.detail ? el('p', 'muted doctor-hint', w.detail) : null,
+        w.fix ? el('p', 'muted doctor-hint', w.fix) : null)
+    list.append(el('li', 'doctor-check warn', icon('alert'), body))
+  }
+  return list.children.length ? list : null
+}
+
 function monorepoScopeNode(detected) {
   const subdir = detected?.repo_subdir
   if (!subdir) return null
@@ -157,6 +224,9 @@ export function initCard(state) {
 
   const doctorNode = doctorSummaryNode(preview.doctor_preview)
   if (doctorNode) card.append(doctorNode)
+
+  const warnNode = warningsNode(normalizeWarnings(preview, state))
+  if (warnNode) card.append(warnNode)
 
   const yamlPreview = el('details', 'init-yaml',
     el('summary', 'init-yaml-summary',
