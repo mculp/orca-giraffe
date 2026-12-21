@@ -56,6 +56,21 @@ test('max_loop_ticks guidance is unchanged', () => {
   assert.doesNotMatch(text, /bin\/giraffe resume/)
 })
 
+test('fix_round_limit guidance is unchanged', () => {
+  const { text, codes } = render({ ...base, error: 'run stopped at BUILD: fix-round limit reached after 3 rounds' })
+  assert.match(text, /choose Resume to run one more reviewed fix round/)
+  assert.match(text, /max_fix_rounds itself must be raised/)
+  assert.match(text, /cancel this run and start a fresh run with the updated configuration/)
+  assert.ok(!codes.some(c => c.includes('bin/giraffe resume')))
+})
+
+test('sandbox guidance is unchanged', () => {
+  const { text, codes } = render({ ...base, error: 'Claude BUILD sandbox failed: write denied (BUILD sandbox blocked access to a path)' })
+  assert.match(text, /Add required write paths to shell_writes or allowed hosts to shell_domains/)
+  assert.match(text, /set "build_sandbox": "off" in your config/)
+  assert.ok(!codes.some(c => c.includes('bin/giraffe resume')))
+})
+
 // Bot feedback warnings.
 function renderTab(run, tab) {
   const prev = globalThis.document
