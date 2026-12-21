@@ -3,6 +3,7 @@ import { kinds } from './studio-model.mjs'
 import { canEdit, connection, editView } from './gate.mjs'
 import { breadcrumb, childrenView } from './project-view.mjs'
 import { isParent } from './project-model.mjs'
+import { projectSummaryView } from './project-summary.mjs'
 import { initCard } from './init-view.mjs'
 
 const paths = {
@@ -309,6 +310,12 @@ function pauseGuide(run, preview) {
   if (info.kind === 'run_limit' && info.cap) {
     why.unshift(el('p', 'reason', el('span', 'muted', 'Safety limit: '), el('code', '', info.cap),
       ' (' + info.counts + ') — protects against runaway loops or budget spend.'))
+    const time = info.cap === 'max_run_seconds' ? runTime(info.counts) : null
+    if (time) {
+      why.splice(1, 0,
+        el('p', 'reason', el('span', 'muted', 'Elapsed: '), duration(time.elapsed) + ' (' + time.elapsed + 's)'),
+        el('p', 'reason', el('span', 'muted', 'Limit: '), duration(time.limit) + ' (' + time.limit + 's)'))
+    }
   } else if (info.kind === 'sandbox') {
     why.unshift(el('p', 'reason', el('span', 'muted', 'Sandbox policy: '),
       'Build runs inside a restricted filesystem and network sandbox by default.'))
@@ -336,7 +343,7 @@ function pauseGuide(run, preview) {
   ] : info.kind === 'run_limit' ? (info.cap === 'max_loop_ticks' ? [
     'Open Activity to see which transition repeated and resolve the underlying loop before resuming.',
     'If the workflow graph itself needs adjustment, cancel this run, update the workflow in Workflow Studio, and start a fresh run.'
-  ] : (info.cap === 'max_model_calls' || info.cap === 'max_build_attempts') ? [
+  ] : RESUME_CEILINGS[info.cap] ? [
     'Inspect Activity, Artifacts, and the worktree to see why ' + (info.step ? title(info.step) : 'the run') + ' reached ' + info.counts + '.',
     ...resumeGuide(run, info)
   ] : [
@@ -360,40 +367,100 @@ function pauseGuide(run, preview) {
 }
 
 // Largest values the resume command accepts (mirrors the bundled engine's ceilings).
-const RESUME_CEILINGS = { max_model_calls: 500, max_build_attempts: 20 }
+const RESUME_CEILINGS = { max_model_calls: 500, max_build_attempts: 20, max_run_seconds: 86400 }
 
 function nextLimit(counts, add, fallback, ceiling = Infinity) {
   const m = /(\d+)\s*\/\s*(\d+)/.exec(String(counts || ''))
   return Math.min(m ? Number(m[2]) + add : fallback, ceiling)
 }
 
-function resumeGuide(run, info) {
-  const models = info.cap === 'max_model_calls'
-  const ceiling = RESUME_CEILINGS[info.cap]
-  const m = /(\d+)\s*\/\s*(\d+)/.exec(String(info.counts || ''))
-  if (m && Number(m[2]) >= ceiling) {
-    return [
-      info.cap + ' is already at ' + m[2] + ', the most the resume command can set (' + ceiling + '), so it cannot be raised in place.',
-      'To raise it further, cancel this run first, then raise ' + info.cap + ' in the configuration this workspace uses (your configured override, if you set one) and start a fresh run. Changing the configuration before cancelling can prevent this run from being cancelled.'
-    ]
-  }
-  const flag = models ? '--max-model-calls' : '--max-build-attempts'
-  const next = models ? nextLimit(info.counts, 40, 100, ceiling) : nextLimit(info.counts, 2, 7, ceiling)
+// The engine records run time as "<elapsed>s/<limit>s".
+function runTime(counts) {
+  const m = /^\s*(\d+(?:\.\d+)?)s?\s*\/\s*(\d+(?:\.\d+)?)s?\s*$/.exec(String(counts || ''))
+  return m ? { elapsed: Number(m[1]), limit: Number(m[2]) } : null
+}
+
+function duration(seconds) {
+  const total = Math.floor(seconds)
+  const parts = [[Math.floor(total / 3600), 'h'], [Math.floor(total / 60) % 60, 'm'], [total % 60, 's']]
+  return parts.filter(([n]) => n).map(([n, unit]) => n + unit).join(' ') || '0s'
+}
+
+function resumeCommand(run, flag, next) {
   const id = typeof run.run_id === 'string' && /^[\w.-]+$/.test(run.run_id) ? run.run_id : null
   const path = id ? '.giraffe/runs/' + id + '/run.jsonl' : '<run.jsonl>'
+  return el('p', 'reason', el('code', 'resume-command', 'bin/giraffe resume ' + flag + ' ' + next + ' ' + path))
+}
+
+const SUBSTITUTE = 'Use the Giraffe executable this panel runs (the bundled engine or your configured override) in place of bin/giraffe, and this run’s journal file in place of the path if your configuration sets a custom runs_dir.'
+
+function ceilingGuide(cap, at, ceiling) {
   return [
-    'You can raise ' + info.cap + ' on this same paused run without cancelling it or starting a fresh run. Run this, then choose Resume:',
-    el('p', 'reason', el('code', 'resume-command', 'bin/giraffe resume ' + flag + ' ' + next + ' ' + path)),
-    'Use the Giraffe executable this panel runs (the bundled engine or your configured override) in place of bin/giraffe, and this run’s journal file in place of the path if your configuration sets a custom runs_dir.'
+    cap + ' is already at ' + at + ', the most the resume command can set (' + ceiling + '), so it cannot be raised in place.',
+    'To raise it further, cancel this run first, then raise ' + cap + ' in the configuration this workspace uses (your configured override, if you set one) and start a fresh run. Changing the configuration before cancelling can prevent this run from being cancelled.'
   ]
 }
 
-function completionNotice(completion, draft) {
+// Elapsed time carries over a resume, so the new ceiling has to clear it as well as the old limit.
+function runTimeResume(run, info) {
+  const ceiling = RESUME_CEILINGS.max_run_seconds
+  const time = runTime(info.counts)
+  if (time && time.limit >= ceiling) return ceilingGuide(info.cap, time.limit, ceiling)
+  if (time && time.elapsed >= ceiling) {
+    return ['This run has already used ' + time.elapsed + 's, past the most the resume command can set (' + ceiling + '), so it cannot be resumed within that limit. Cancel it and start a fresh run.']
+  }
+  const next = time ? Math.min(Math.ceil(Math.max(time.limit + 3600, time.elapsed + 600)), ceiling) : 10800
+  return [
+    'You can raise ' + info.cap + ' on this same paused run without cancelling it or starting a fresh run. This command raises the limit to ' + duration(next) + ' and resumes:',
+    resumeCommand(run, '--max-run-seconds', next),
+    SUBSTITUTE
+  ]
+}
+
+function resumeGuide(run, info) {
+  if (info.cap === 'max_run_seconds') return runTimeResume(run, info)
+  const models = info.cap === 'max_model_calls'
+  const ceiling = RESUME_CEILINGS[info.cap]
+  const m = /(\d+)\s*\/\s*(\d+)/.exec(String(info.counts || ''))
+  if (m && Number(m[2]) >= ceiling) return ceilingGuide(info.cap, m[2], ceiling)
+  const flag = models ? '--max-model-calls' : '--max-build-attempts'
+  const next = models ? nextLimit(info.counts, 40, 100, ceiling) : nextLimit(info.counts, 2, 7, ceiling)
+  return [
+    'You can raise ' + info.cap + ' on this same paused run without cancelling it or starting a fresh run. Run this, then choose Resume:',
+    resumeCommand(run, flag, next),
+    SUBSTITUTE
+  ]
+}
+
+const amount = value => typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null
+
+// Settled spend apart from reservations held for in-flight or timed-out calls. A run snapshot's
+// charged_usd includes reservations; the engine's end-of-run stats charged_usd does not.
+export function costSplit(run) {
+  const reserved = amount(run?.reserved_usd) ?? 0
+  const charged = amount(run?.charged_usd) ?? 0
+  const settled = amount(run?.settled_usd) ?? Math.max(0, Math.round((charged - reserved) * 1e4) / 1e4)
+  return { settled, reserved }
+}
+
+function completionCost(stats, run) {
+  const reserved = amount(stats.reserved_usd)
+  const recorded = amount(stats.settled_usd) ?? amount(stats.charged_usd)
+  if (recorded != null) return { settled: recorded, reserved: reserved ?? 0 }
+  if (stats.cost_usd == null) return null
+  // The completion record's cost_usd includes reservations.
+  const held = reserved ?? amount(run?.reserved_usd) ?? 0
+  return { settled: Math.max(0, Number(stats.cost_usd) - held), reserved: held }
+}
+
+function completionNotice(completion, draft, run) {
   const stats = completion.stats || completion
+  const cost = completionCost(stats, run)
   const parts = [
     stats.ticket ? 'ticket ' + stats.ticket : null,
     stats.model_calls != null ? 'model calls ' + stats.model_calls : null,
-    stats.cost_usd != null ? 'cost ' + money(stats.cost_usd) : null,
+    cost ? 'cost ' + money(cost.settled) : null,
+    cost?.reserved ? money(cost.reserved) + ' reserved' : null,
     stats.duration_seconds != null ? stats.duration_seconds + 's' : null,
     stats.red_edges != null ? 'red edges ' + stats.red_edges : null
   ].filter(Boolean)
@@ -406,7 +473,7 @@ function completionNotice(completion, draft) {
   return box
 }
 
-const HOME_PATH_RE = /(?:[A-Za-z]:)?(?:\/(?:Users|home)\/[^\s/'"`)\]]+(?:\/[^\s'"`)\]]*)?|~\/[^\s'"`)\]]*)/g
+export const HOME_PATH_RE = /(?:[A-Za-z]:)?(?:\/(?:Users|home)\/[^\s/'"`)\]]+(?:\/[^\s'"`)\]]*)?|~\/[^\s'"`)\]]*)/g
 
 function warningText(value) {
   if (typeof value === 'string') return value
@@ -494,7 +561,7 @@ function summary({ run, preview, error, draft, tab }) {
   else if (status === 'unconfirmed') header.append(el('div', 'notice failed', 'No matching draft PR record for this commit.'))
   else if (status === 'planned') header.append(el('div', 'notice success', 'Plan ready. This workflow stops before Build.'))
   else if (status === 'verified') header.append(el('div', 'notice success', 'Verified locally. No branch pushed or draft PR opened.'))
-  if (status === 'delivered' && run.completion) header.append(completionNotice(run.completion, draft))
+  if (status === 'delivered' && run.completion) header.append(completionNotice(run.completion, draft, run))
   const readOnly = inspectionNotice(run.inspection)
   if (readOnly) header.append(readOnly)
   const syncAlert = syncNotice(run.storage)
@@ -1025,9 +1092,11 @@ function storagePlace(storage = {}) {
 
 function footer(run) {
   const mode = syncLabel(run.storage)
-  const cost = money(run.charged_usd) + ' / ' + money(run.budget_usd)
-  return el('footer', '', el('div', 'between', el('span', '', 'Run budget'), el('code', '', cost)),
-    el('meter', 'budget'), run.reserved_usd ? el('div', '', 'Includes ' + money(run.reserved_usd) + ' reserved') : null,
+  const { settled, reserved } = costSplit(run)
+  const cost = money(settled) + ' / ' + money(run.budget_usd)
+  return el('footer', '', el('div', 'between', el('span', '', reserved ? 'Settled spend' : 'Run budget'), el('code', '', cost)),
+    el('meter', 'budget'),
+    reserved ? el('div', 'between', el('span', '', 'Reserved (held)'), el('code', '', money(reserved))) : null,
     usageRoles(run.usage_by_role),
     storagePlace(run.storage),
     el('div', 'between', el('code', 'run-id', run.run_id), mode))
@@ -1043,13 +1112,14 @@ export function inspect(state) {
     btn.setAttribute('aria-pressed', String(tab === name))
     nav.append(btn)
   }
-  const body = tab === 'Workflow' ? (isParent(run) ? el('div', 'workflow', childrenView(run, state)) : workflow(display)) :
+  const body = tab === 'Workflow' ? (isParent(run) ? el('div', 'workflow', projectSummaryView(run, state) || childrenView(run, state)) : workflow(display)) :
     tab === 'Artifacts' ? evidence(state) : activity(display)
   const arrived = state.arrival ? el('div', 'notice arrival', el('strong', '', 'Opened from the project'), el('p', 'reason', state.arrival)) : null
   const root = el('article', '', breadcrumb(state.trail || []), summary(display), arrived, nav, body, footer(run))
   const meter = root.querySelector('meter')
   meter.max = run.budget_usd
-  meter.value = run.charged_usd
+  const spend = costSplit(run)
+  meter.value = spend.settled + spend.reserved
   meter.setAttribute('aria-label', 'Budget used including reservations')
   return root
 }

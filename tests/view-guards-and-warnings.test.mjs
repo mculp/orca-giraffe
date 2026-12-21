@@ -44,10 +44,52 @@ test('max_build_attempts shows in-place resume command', () => {
   assert.ok(paused('max_build_attempts', 'x').codes.some(c => c.includes('--max-build-attempts 7 ')))
 })
 
-test('max_run_seconds keeps the original frozen-limit guidance', () => {
-  const { text, codes } = paused('max_run_seconds', '900/900')
-  assert.match(text, /limits are frozen, cancel this run and start a fresh run/)
-  assert.ok(!codes.some(c => c.includes('bin/giraffe resume')))
+test('max_run_seconds shows elapsed, limit and an in-place resume command', () => {
+  const { text, codes } = paused('max_run_seconds', '7201.3s/7200.0s')
+  assert.ok(codes.includes(`bin/giraffe resume --max-run-seconds 10800 .giraffe/runs/${base.run_id}/run.jsonl`), codes.join('|'))
+  assert.match(text, /Elapsed: 2h 1s \(7201\.3s\)/)
+  assert.match(text, /Limit: 2h \(7200s\)/)
+  assert.doesNotMatch(text, /cancel this run|limits are frozen/i)
+})
+
+test('max_run_seconds suggestion clears a long overrun and respects the ceiling', () => {
+  const command = counts => paused('max_run_seconds', counts).codes.find(c => c.startsWith('bin/giraffe resume'))
+  assert.match(command('900s/900.0s'), /--max-run-seconds 4500 /)
+  assert.match(command('20000.5s/900.0s'), /--max-run-seconds 20601 /)
+  assert.match(command('85000s/85000.0s'), /--max-run-seconds 86400 /)
+  assert.match(command('unparseable'), /--max-run-seconds 10800 /)
+  for (const [counts, message] of [['86400.2s/86400.0s', /already at 86400/], ['90000s/900.0s', /already used 90000s/]]) {
+    const { text, codes } = paused('max_run_seconds', counts)
+    assert.ok(!codes.some(c => c.startsWith('bin/giraffe resume')), counts)
+    assert.match(text, message)
+  }
+})
+
+const footerText = extra => render({ ...samples[0], budget_usd: 25, ...extra }).text
+
+test('footer separates settled spend from held reservations', () => {
+  const split = footerText({ charged_usd: 9.84, reserved_usd: 2 })
+  assert.match(split, /Settled spend\$7\.84 \/ \$25\.00/)
+  assert.match(split, /Reserved \(held\)\$2\.00/)
+  assert.doesNotMatch(split, /\$9\.84/)
+  assert.match(footerText({ charged_usd: 9.84, reserved_usd: 2, settled_usd: 6 }), /Settled spend\$6\.00/)
+})
+
+test('footer without reservations keeps the run budget line, including legacy payloads', () => {
+  for (const extra of [{ charged_usd: 7.84, reserved_usd: 0 }, { charged_usd: 7.84, reserved_usd: undefined }]) {
+    const text = footerText(extra)
+    assert.match(text, /Run budget\$7\.84 \/ \$25\.00/)
+    assert.doesNotMatch(text, /Reserved|Settled/)
+  }
+})
+
+test('completion cost never subtracts reservations twice', () => {
+  const done = (stats, extra = {}) => footerText({ status: 'delivered', terminal: true, completion: { stats }, ...extra })
+  // Engine run summary: charged_usd is already settled.
+  assert.match(done({ charged_usd: 3, reserved_usd: 1 }), /cost \$3\.00 · \$1\.00 reserved/)
+  // Completion record: cost_usd includes what is still held.
+  assert.match(done({ cost_usd: 4 }, { charged_usd: 4, reserved_usd: 1 }), /cost \$3\.00 · \$1\.00 reserved/)
+  assert.match(done({ cost_usd: 4 }, { charged_usd: 4, reserved_usd: 0 }), /cost \$4\.00/)
 })
 
 test('max_loop_ticks guidance is unchanged', () => {

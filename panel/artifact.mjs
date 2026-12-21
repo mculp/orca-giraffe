@@ -7,6 +7,7 @@ const labels = {
   hydrated: 'Hydrated dependencies', setup_commands: 'Setup commands', repo_subdir: 'Package subdir', git_root: 'Git root',
   base_sha: 'Base commit', candidate_sha: 'Candidate', content_sha256: 'SHA-256',
   ui: 'UI change', is_draft: 'Draft', clause_id: 'Criterion', outcome_id: 'Outcome',
+  settled_usd: 'Settled spend', reserved_usd: 'Reserved (held)', charged_usd: 'Charged', cost_usd: 'Cost', budget_usd: 'Budget',
   ref: 'Reference', sha: 'Commit', sha256: 'SHA-256', head_sha: 'Head commit', name_with_owner: 'Repository'
 }
 
@@ -15,7 +16,11 @@ function text(value) {
   return value == null ? '—' : String(value)
 }
 
+// Small model calls cost fractions of a cent, so keep those visible.
+const usd = value => '$' + value.toFixed(value && Math.abs(value) < 0.01 ? 4 : 2)
+
 function field(key, value) {
+  if (/_usd$/.test(key) && Number.isFinite(value)) value = usd(value)
   const code = /^(?:.*_)?sha(?:256)?$|^(?:ref|file|branch|path|repo_subdir)$/.test(key)
   return el('div', 'reader-field', el('span', 'reader-label', labels[key] || title(key)),
     el(code ? 'code' : 'p', 'reader-value', text(value)))
