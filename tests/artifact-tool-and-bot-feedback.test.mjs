@@ -49,3 +49,44 @@ test('failing tool check renders literal errors, scrubbed, open', () => {
   assert.ok(!r.all.some(n => n.tag === 'script' || n.tag === 'img'))
   assert.equal(r.all.filter(n => n.className === 'count').map(textOf)[0], '2')
 })
+
+const badges = r => r.all.filter(n => /^badge /.test(n.className || '')).map(n => n.className.slice(6) + ':' + textOf(n))
+
+test('bot_feedback clean: banner, badged rows, other fields, no warning block', () => {
+  const r = render({ family: 'bot_feedback', content: {
+    overall: 'clean', pr_number: 7, observed_at: '2026-01-01', bot_feedback_warnings: [], timed_out_bot_reviewers: [],
+    feedback: [{ feedback_id: 'f1', kind: 'review', resolution_state: 'resolved' }, { feedback_id: 'f2', kind: 'c', resolution_state: 'not_applicable' }],
+    ledger: [{ feedback_id: 'f1', decision: 'resolved', candidate_sha: 'abc', processed_at: 't' }, { feedback_id: 'f2', decision: 'not_actionable' }]
+  } })
+  assert.match(r.text, /Bot review clean/)
+  assert.ok(r.all.some(n => n.className === 'reader-outcome current'))
+  assert.deepEqual(badges(r), ['current:Resolved', 'muted:Not applicable', 'current:Resolved', 'muted:Not actionable'])
+  assert.ok(!r.all.some(n => /notice|doctor-check/.test(n.className || '')))
+  assert.match(r.text, /pr_number|Pr Number/i)
+  assert.match(r.text, /2026-01-01/)
+  assert.match(r.text, /abc/)
+  assert.equal(r.all.filter(n => n.tag === 'details').length, 2)
+})
+
+test('bot_feedback findings: deduped scrubbed warnings, failed badges, literal HTML', () => {
+  const r = render({ family: 'bot_feedback', content: {
+    overall: 'findings',
+    bot_feedback_warnings: ['w /Users/example/x', { summary: 'w /Users/example/x' }, { message: '<img src=x>' }, { reviewer: 'rv' }, 5, ''],
+    timed_out_bot_reviewers: ['bot-a', { name: 'bot-a' }, { reviewer: 'bot-b' }, {}],
+    feedback: [{ feedback_id: 'f1', kind: 'k', resolution_state: 'unresolved' }],
+    ledger: [{ feedback_id: 'f1', decision: 'finding' }]
+  } })
+  assert.match(r.text, /Bot review found issues/)
+  const lines = r.all.filter(n => n.className === 'doctor-check-body').map(textOf)
+  assert.deepEqual(lines, ['w <local path>', '<img src=x>', 'rv', 'Bot reviewer timed out: bot-a', 'Bot reviewer timed out: bot-b'])
+  assert.ok(!r.text.includes('/Users/example'))
+  assert.ok(!r.all.some(n => n.tag === 'img' || n.tag === 'script'))
+  assert.deepEqual(badges(r), ['failed:Unresolved', 'failed:Finding'])
+})
+
+test('bot_feedback other overall is muted; absent overall has no banner', () => {
+  const r = render({ family: 'bot_feedback', content: { overall: 'pending_review', pr_number: 1 } })
+  assert.ok(r.all.some(n => n.className === 'reader-outcome muted'))
+  assert.match(r.text, /Pending review/)
+  assert.ok(!render({ family: 'bot_feedback', content: { pr_number: 1 } }).all.some(n => /reader-outcome/.test(n.className || '')))
+})
