@@ -118,3 +118,17 @@ test('no bot warning notice when absent or empty', () => {
     assert.equal(r.notices, baseline.notices)
   }
 })
+
+test('resume suggestions are capped at the engine ceilings and omitted at them', () => {
+  assert.ok(paused('max_model_calls', '480/480').codes.some(c => c.includes('--max-model-calls 500 ')))
+  assert.ok(paused('max_build_attempts', '19/19').codes.some(c => c.includes('--max-build-attempts 20 ')))
+  for (const [cap, counts] of [['max_model_calls', '500/500'], ['max_model_calls', '620/620'], ['max_build_attempts', '20/20']]) {
+    const { text, codes } = paused(cap, counts)
+    assert.ok(!codes.some(c => c.includes('bin/giraffe resume')), cap)
+    assert.match(text, /already at/)
+  }
+})
+
+test('resume guide tells operators to substitute their executable and journal path', () => {
+  assert.match(paused('max_model_calls', '60/60').text, /in place of bin\/giraffe[\s\S]*custom runs_dir/)
+})

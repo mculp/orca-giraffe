@@ -338,8 +338,7 @@ function pauseGuide(run, preview) {
     'If the workflow graph itself needs adjustment, cancel this run, update the workflow in Workflow Studio, and start a fresh run.'
   ] : (info.cap === 'max_model_calls' || info.cap === 'max_build_attempts') ? [
     'Inspect Activity, Artifacts, and the worktree to see why ' + (info.step ? title(info.step) : 'the run') + ' reached ' + info.counts + '.',
-    'You can raise ' + info.cap + ' on this same paused run without cancelling it or starting a fresh run. Run this from the repository, then choose Resume:',
-    resumeCommand(run, info)
+    ...resumeGuide(run, info)
   ] : [
     'Inspect Activity, Artifacts, and the worktree to see why ' + (info.step ? title(info.step) : 'the run') + ' reached ' + info.counts + '.',
     'To raise ' + info.cap + ', update .giraffe/config.yml or config/orca.json. Because this run’s limits are frozen, cancel this run and start a fresh run after raising it.'
@@ -360,18 +359,33 @@ function pauseGuide(run, preview) {
   return box
 }
 
-function nextLimit(counts, add, fallback) {
+// Largest values the resume command accepts (mirrors the bundled engine's ceilings).
+const RESUME_CEILINGS = { max_model_calls: 500, max_build_attempts: 20 }
+
+function nextLimit(counts, add, fallback, ceiling = Infinity) {
   const m = /(\d+)\s*\/\s*(\d+)/.exec(String(counts || ''))
-  return m ? Number(m[2]) + add : fallback
+  return Math.min(m ? Number(m[2]) + add : fallback, ceiling)
 }
 
-function resumeCommand(run, info) {
+function resumeGuide(run, info) {
   const models = info.cap === 'max_model_calls'
+  const ceiling = RESUME_CEILINGS[info.cap]
+  const m = /(\d+)\s*\/\s*(\d+)/.exec(String(info.counts || ''))
+  if (m && Number(m[2]) >= ceiling) {
+    return [
+      info.cap + ' is already at ' + m[2] + ', the most the resume command can set (' + ceiling + '), so it cannot be raised in place.',
+      'To raise it further, update .giraffe/config.yml or config/orca.json, then cancel this run and start a fresh run.'
+    ]
+  }
   const flag = models ? '--max-model-calls' : '--max-build-attempts'
-  const next = models ? nextLimit(info.counts, 40, 100) : nextLimit(info.counts, 2, 7)
+  const next = models ? nextLimit(info.counts, 40, 100, ceiling) : nextLimit(info.counts, 2, 7, ceiling)
   const id = typeof run.run_id === 'string' && /^[\w.-]+$/.test(run.run_id) ? run.run_id : null
   const path = id ? '.giraffe/runs/' + id + '/run.jsonl' : '<run.jsonl>'
-  return el('p', 'reason', el('code', 'resume-command', 'bin/giraffe resume ' + flag + ' ' + next + ' ' + path))
+  return [
+    'You can raise ' + info.cap + ' on this same paused run without cancelling it or starting a fresh run. Run this, then choose Resume:',
+    el('p', 'reason', el('code', 'resume-command', 'bin/giraffe resume ' + flag + ' ' + next + ' ' + path)),
+    'Use the Giraffe executable this panel runs (the bundled engine or your configured override) in place of bin/giraffe, and this run’s journal file in place of the path if your configuration sets a custom runs_dir.'
+  ]
 }
 
 function completionNotice(completion, draft) {
