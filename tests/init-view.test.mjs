@@ -116,3 +116,33 @@ test('real bundled giraffe init reports orca_plugin and a .gitignore warning', a
     })
   } finally { rmSync(dir, { recursive: true, force: true }) }
 })
+
+test('initCard: script/img markup stays literal, home paths redacted, non-strings skipped, dups once in order', () => {
+  withDom(({ textOf, walk }) => {
+    const script = '<script>alert(1)</script>'
+    const card = initCard(cardState({ warnings: [
+      script, 42, null, {}, [], '   ', '\n',
+      'Open /Users/someone/x then /home/someone/x or ~/x; .gitignore stays',
+      script,
+      { summary: 'Heading', detail: 'Detail text', fix: 'Fix text' }
+    ] }))
+    const ul = walk(card).find(n => n.className === 'doctor-checks init-warnings')
+    assert.equal(ul.children.length, 3)
+    assert.equal(textOf(ul.children[0]), script)
+    assert.equal(walk(card).filter(n => n.tag === 'script' || n.tag === 'img').length, 0)
+    const second = textOf(ul.children[1])
+    assert.doesNotMatch(second, /someone|~\/x|\/Users|\/home/)
+    assert.match(second, /\.gitignore stays/)
+    assert.equal(ul.children[2].children[1].children.length, 3)
+    assert.equal(textOf(ul.children[2]), 'HeadingDetail textFix text')
+    assert.ok(ul.children.every(li => li.children[0].tag === 'svg'))
+  })
+})
+
+test('initCard: preview.warnings preferred over state.initWarnings', () => {
+  withDom(({ textOf }) => {
+    const text = textOf(initCard(cardState({ warnings: ['from preview'] }, { initWarnings: ['from state'] })))
+    assert.match(text, /from preview/)
+    assert.doesNotMatch(text, /from state/)
+  })
+})
