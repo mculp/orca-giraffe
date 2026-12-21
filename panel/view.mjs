@@ -438,12 +438,15 @@ function resumeGuide(run, info) {
 
 const amount = value => typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null
 
+// Subtract on an integer grid fine enough for any call cost, so 3.025 - 3 stays 0.025.
+const less = (total, held) => Math.max(0, Math.round(total * 1e8) - Math.round(held * 1e8)) / 1e8
+
 // Settled spend apart from reservations held for in-flight or timed-out calls. A run snapshot's
 // charged_usd includes reservations; the engine's end-of-run stats charged_usd does not.
 export function costSplit(run) {
   const reserved = amount(run?.reserved_usd) ?? 0
   const charged = amount(run?.charged_usd) ?? 0
-  const settled = amount(run?.settled_usd) ?? Math.max(0, charged - reserved)
+  const settled = amount(run?.settled_usd) ?? less(charged, reserved)
   return { settled, reserved }
 }
 
@@ -454,7 +457,7 @@ function completionCost(stats, run) {
   if (stats.cost_usd == null) return null
   // The completion record's cost_usd includes reservations.
   const held = reserved ?? amount(run?.reserved_usd) ?? 0
-  return { settled: Math.max(0, Number(stats.cost_usd) - held), reserved: held }
+  return { settled: less(Number(stats.cost_usd), held), reserved: held }
 }
 
 function completionNotice(completion, draft, run) {

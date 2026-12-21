@@ -73,6 +73,10 @@ test('a restored read-only run is never offered a resume command', () => {
   }
 })
 
+test('subtracting reservations does not slip under a half cent', () => {
+  assert.match(render({ ...samples[0], charged_usd: 3.025, reserved_usd: 3 }).text, /Settled spend\$0\.03 /)
+})
+
 test('unreserved spend is not rounded twice', () => {
   assert.match(render({ ...samples[0], charged_usd: 0.12496, reserved_usd: 0 }).text, /Run budget\$0\.12 /)
 })
