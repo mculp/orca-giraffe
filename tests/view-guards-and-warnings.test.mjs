@@ -55,3 +55,42 @@ test('max_loop_ticks guidance is unchanged', () => {
   assert.match(text, /resolve the underlying loop before resuming/)
   assert.doesNotMatch(text, /bin\/giraffe resume/)
 })
+
+// Bot feedback warnings.
+function renderTab(run, tab) {
+  const prev = globalThis.document
+  const make = tag => ({
+    tag: String(tag).toLowerCase(), className: '', dataset: {}, style: {}, attributes: {}, children: [],
+    get childNodes() { return this.children },
+    append(...items) { for (const i of items) if (i != null && i !== false) this.children.push(typeof i === 'object' ? i : { text: String(i) }) },
+    setAttribute(k, v) { this.attributes[k] = String(v) },
+    querySelector(sel) { return walk(this).find(n => sel === 'meter' && n.tag === 'meter') || null }
+  })
+  const walk = (n, acc = []) => { if (n && n.text === undefined) { acc.push(n); (n.children || []).forEach(c => walk(c, acc)) } return acc }
+  const textOf = n => n.text ?? n.children.map(textOf).join('')
+  globalThis.document = { createElement: make, createElementNS: (_n, t) => make(t) }
+  try {
+    const root = inspect({ run, preview: false, tab })
+    const all = walk(root)
+    return { text: textOf(root), items: all.filter(n => /doctor-check warn/.test(n.className)).map(textOf), tags: all.map(n => n.tag) }
+  } finally { globalThis.document = prev }
+}
+
+test('bot warnings render deduped, scrubbed, as literal text', () => {
+  const nodes = [{ id: 'BOT-FEEDBACK', artifacts: [], attempts: [{ warnings: ['Account notice'], timed_out_bot_reviewers: ['rev-b'] }] }]
+  const run = { ...samples[0], nodes: [...samples[0].nodes.filter(n => n.id !== 'BOT-FEEDBACK'), ...nodes],
+    bot_feedback_warnings: ['Account notice', { message: 'see /Users/jane/x/y and ~/secret' }, { detail: '<img src=x onerror=alert(1)>' }, '  '],
+    completion: { bot_feedback_warnings: ['Account notice'], timed_out_bot_reviewers: [{ reviewer: 'rev-a' }] },
+    timed_out_bot_reviewers: ['rev-a'] }
+  const { items, text, tags } = renderTab(run, 'Workflow')
+  assert.deepEqual(items, ['Account notice', 'see <local path> and <local path>', '<img src=x onerror=alert(1)>', 'Bot reviewer timed out: rev-a', 'Bot reviewer timed out: rev-b'])
+  assert.doesNotMatch(text, /jane|secret/)
+  assert.ok(!tags.includes('img') && !tags.includes('script'))
+  assert.equal(renderTab(run, 'Artifacts').items.length, 0)
+})
+
+test('no bot warning notice when absent or empty', () => {
+  for (const extra of [{}, { bot_feedback_warnings: [], timed_out_bot_reviewers: [''], completion: {} }, { bot_feedback_warnings: 'nope' }]) {
+    assert.equal(renderTab({ ...samples[0], ...extra }, 'Workflow').items.length, 0)
+  }
+})

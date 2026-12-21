@@ -392,6 +392,47 @@ function completionNotice(completion, draft) {
   return box
 }
 
+const HOME_PATH_RE = /(?:[A-Za-z]:)?(?:\/(?:Users|home)\/[^\s/'"`)\]]+(?:\/[^\s'"`)\]]*)?|~\/[^\s'"`)\]]*)/g
+
+function warningText(value) {
+  if (typeof value === 'string') return value
+  if (!value || typeof value !== 'object') return ''
+  for (const key of ['summary', 'message', 'detail', 'reviewer']) {
+    if (typeof value[key] === 'string' && value[key].trim()) return value[key]
+  }
+  return ''
+}
+
+function reviewerName(value) {
+  if (typeof value === 'string') return value
+  if (!value || typeof value !== 'object') return ''
+  for (const key of ['name', 'reviewer']) {
+    if (typeof value[key] === 'string' && value[key].trim()) return value[key]
+  }
+  return ''
+}
+
+export function botFeedbackWarnings(run) {
+  const list = v => Array.isArray(v) ? v : []
+  const node = Array.isArray(run?.nodes) ? run.nodes.find(n => n?.id === 'BOT-FEEDBACK') : null
+  const attempt = Array.isArray(node?.attempts) ? node.attempts.at(-1) : null
+  const out = []
+  for (const w of [...list(run?.bot_feedback_warnings), ...list(run?.completion?.bot_feedback_warnings), ...list(attempt?.warnings)]) out.push(warningText(w))
+  for (const r of [...list(run?.timed_out_bot_reviewers), ...list(run?.completion?.timed_out_bot_reviewers), ...list(attempt?.timed_out_bot_reviewers)]) {
+    const name = reviewerName(r).trim()
+    out.push(name ? 'Bot reviewer timed out: ' + name : '')
+  }
+  const seen = new Set()
+  return out.map(t => t.replace(HOME_PATH_RE, '<local path>').trim()).filter(t => t && !seen.has(t) && seen.add(t))
+}
+
+function botFeedbackNotice(run) {
+  const items = botFeedbackWarnings(run)
+  if (!items.length) return null
+  return el('div', 'notice', el('ul', 'doctor-checks', ...items.map(text =>
+    el('li', 'doctor-check warn', icon('alert'), el('div', 'doctor-check-body', text)))))
+}
+
 function summary({ run, preview, error, draft, tab }) {
   const disabled = preview || error
   let status = run.terminal && !['delivered', 'verified', 'planned', 'unconfirmed'].includes(run.status) ? 'done' : run.status
@@ -448,6 +489,10 @@ function summary({ run, preview, error, draft, tab }) {
     // Artifacts states the stop above its records, so the full guide stays on Workflow and Activity.
     if (tab !== 'Artifacts') header.append(pauseGuide(run, preview))
   } else if (run.error) header.append(el('div', 'notice ' + errorTone(status), run.error))
+  if (tab !== 'Artifacts') {
+    const botNotice = botFeedbackNotice(run)
+    if (botNotice) header.append(botNotice)
+  }
   if (run.cancel_requested && status !== 'cancelled') header.append(el('div', 'notice', 'Cancellation requested'))
   const controls = el('div', 'run-actions')
   for (const [action, text] of [['project_tick', 'Advance schedule'], ['promote', 'Continue to Done'], ['resume', 'Resume'], ['sync', 'Sync'], ['cancel', 'Cancel run']]) {
