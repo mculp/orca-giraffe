@@ -66,3 +66,11 @@ bin/test
 mkdir -p .giraffe
 node scripts/orca_preview.mjs > .giraffe/Giraffe-preview.html
 ```
+
+After re-bundling `vendor/` (see above), run the bundle integrity check:
+
+```sh
+node scripts/check-bundle-integrity.mjs --json
+```
+
+It verifies that `core-revision` matches `vendor/manifest.json`, that no native extensions leaked into `vendor/gems/`, that no private paths or ticket prefixes are tracked, and that the bundled engine boots under a clean `RUBYLIB`. It exits non-zero on any failure and also runs in CI via `bash tests/workflow_activity_test.sh`.
