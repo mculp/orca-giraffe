@@ -126,6 +126,8 @@ test('resume suggestions are capped at the engine ceilings and omitted at them',
     const { text, codes } = paused(cap, counts)
     assert.ok(!codes.some(c => c.includes('bin/giraffe resume')), cap)
     assert.match(text, /already at/)
+    assert.match(text, /cancel this run first, then raise .* in the configuration this workspace uses \(your configured override/)
+    assert.doesNotMatch(text, /config\/orca\.json|\.giraffe\/config\.yml|then cancel this run and start/)
   }
 })
 

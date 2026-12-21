@@ -374,7 +374,7 @@ function resumeGuide(run, info) {
   if (m && Number(m[2]) >= ceiling) {
     return [
       info.cap + ' is already at ' + m[2] + ', the most the resume command can set (' + ceiling + '), so it cannot be raised in place.',
-      'To raise it further, update .giraffe/config.yml or config/orca.json, then cancel this run and start a fresh run.'
+      'To raise it further, cancel this run first, then raise ' + info.cap + ' in the configuration this workspace uses (your configured override, if you set one) and start a fresh run. Changing the configuration before cancelling can prevent this run from being cancelled.'
     ]
   }
   const flag = models ? '--max-model-calls' : '--max-build-attempts'
