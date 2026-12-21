@@ -79,12 +79,12 @@ function renderTab(run, tab) {
 test('bot warnings render deduped, scrubbed, as literal text', () => {
   const nodes = [{ id: 'BOT-FEEDBACK', artifacts: [], attempts: [{ warnings: ['Account notice'], timed_out_bot_reviewers: ['rev-b'] }] }]
   const run = { ...samples[0], nodes: [...samples[0].nodes.filter(n => n.id !== 'BOT-FEEDBACK'), ...nodes],
-    bot_feedback_warnings: ['Account notice', { message: 'see /Users/jane/x/y and ~/secret' }, { detail: '<img src=x onerror=alert(1)>' }, '  '],
+    bot_feedback_warnings: ['Account notice', { message: 'see /Users/example/x/y and ~/secret' }, { detail: '<img src=x onerror=alert(1)>' }, '  '],
     completion: { bot_feedback_warnings: ['Account notice'], timed_out_bot_reviewers: [{ reviewer: 'rev-a' }] },
     timed_out_bot_reviewers: ['rev-a'] }
   const { items, text, tags } = renderTab(run, 'Workflow')
   assert.deepEqual(items, ['Account notice', 'see <local path> and <local path>', '<img src=x onerror=alert(1)>', 'Bot reviewer timed out: rev-a', 'Bot reviewer timed out: rev-b'])
-  assert.doesNotMatch(text, /jane|secret/)
+  assert.doesNotMatch(text, /example|secret/)
   assert.ok(!tags.includes('img') && !tags.includes('script'))
   assert.equal(renderTab(run, 'Artifacts').items.length, 0)
 })
