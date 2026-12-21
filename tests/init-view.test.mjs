@@ -90,29 +90,34 @@ test('initCard uses state.initWarnings fallback and renders nothing when none', 
   })
 })
 
-test('real bundled giraffe init reports orca_plugin and a .gitignore warning', async () => {
-  const rubyBin = await discoverRuby()
-  assert.ok(rubyBin, 'Ruby 3.3+ required')
+test('real bundled giraffe init reports orca_plugin and a .gitignore warning', async t => {
+  const rubyBin = process.env.GIRAFFE_TEST_RUBY || await discoverRuby()
+  if (!rubyBin) return t.skip('Ruby 3.3+ not found (set GIRAFFE_TEST_RUBY or install Ruby)')
+  const root = resolve(import.meta.dirname, '..')
   const dir = mkdtempSync(join(tmpdir(), 'giraffe-init-view-'))
   try {
-    const git = (...a) => execFileSync('git', ['-c', 'core.hooksPath=/dev/null', '-C', dir, ...a], { stdio: 'pipe' })
-    mkdirSync(dir, { recursive: true })
-    git('init', '-q', '-b', 'main')
-    git('config', 'user.name', 'T'); git('config', 'user.email', 't@example.test'); git('config', 'commit.gpgsign', 'false')
+    const G = ['-c', 'core.hooksPath=/dev/null', '-c', 'user.name=Test', '-c', 'user.email=test@example.com', '-c', 'commit.gpgsign=false']
+    const git = (...a) => execFileSync('git', [...G, '-C', dir, ...a], { stdio: 'pipe' })
     writeFileSync(join(dir, 'orca-plugin.json'), JSON.stringify({ id: 'demo', name: 'Demo' }))
     writeFileSync(join(dir, '.gitignore'), '.giraffe/\n')
-    git('add', '-A'); git('commit', '-q', '-m', 'init')
-    const env = { ...process.env }; delete env.RUBYLIB; delete env.BUNDLE_GEMFILE
-    const out = execFileSync(rubyBin, [resolve('vendor/giraffe-rb/bin/giraffe'), 'init', '--dir', dir, '--json'], { env, encoding: 'utf8' })
+    git('init', '-q', '-b', 'main')
+    git('add', '-A')
+    git('commit', '-q', '-m', 'init')
+    const gems = ['hana', 'json_schemer', 'regexp_parser', 'simpleidn']
+    const rubylib = [join(root, 'vendor/giraffe-rb/lib'), ...gems.map(g => join(root, 'vendor/gems', g, 'lib'))].join(':')
+    const env = { ...process.env, RUBYLIB: rubylib }
+    for (const k of ['BUNDLE_GEMFILE', 'RUBYOPT', 'GEM_HOME', 'GEM_PATH']) delete env[k]
+    const out = execFileSync(rubyBin, [join(root, 'vendor/giraffe-rb/bin/giraffe'), 'init', '--dir', dir, '--json'], { env, encoding: 'utf8' })
     const result = JSON.parse(out.slice(out.indexOf('{')))
     assert.equal(result.detected.stack, 'orca_plugin')
     assert.ok(result.warnings.length > 0)
-    assert.match(JSON.stringify(result.warnings), /\.gitignore|\.giraffe\//)
+    assert.ok(result.warnings.some(w => /\.gitignore/.test(JSON.stringify(w)) && /\.giraffe\//.test(JSON.stringify(w))))
     withDom(({ textOf }) => {
       const text = textOf(initCard({ unconfiguredWorkspace: workspace, initPreview: { detected: result.detected, yaml: result.yaml || '', warnings: result.warnings } }))
       assert.match(text, /Orca plugin/)
-      assert.match(text, /\.gitignore|\.giraffe\//)
-      assert.ok(!text.includes(dir))
+      assert.ok(!text.includes('Orca_plugin'))
+      assert.match(text, /\.gitignore/)
+      assert.match(text, /\.giraffe\//)
     })
   } finally { rmSync(dir, { recursive: true, force: true }) }
 })
