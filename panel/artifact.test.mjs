@@ -205,3 +205,32 @@ test('cost fields read as money with settled and held spend named apart', async 
     assert.match(text, /n\/a/)
   })
 })
+
+test('tool_result wrapping pass and Auspecs Plan v1 selector outputs keeps both banners without duplicating fields', async () => {
+  const record = {
+    family: 'tool_result',
+    content: {
+      tool: 'auspecs',
+      pass: true,
+      outputs: {
+        tests: [
+          { path: 'test/alpha_test.rb', reason: 'direct match lib/alpha.rb' },
+          { path: 'test/beta_test.rb', reason: 'via lib/shared.rb' }
+        ],
+        fallback: false,
+        reason: 'selected 2 test path(s) from 18 audited check(s)'
+      }
+    }
+  }
+  await withFakeDom(({ textOf, walk }) => {
+    const view = readable(record)
+    const text = textOf(view)
+    assert.match(text, /Tool check passed/)
+    assert.match(text, /Selector · 2 tests/)
+    assert.match(text, /Narrowed/)
+    assert.match(text, /test\/alpha_test\.rb/)
+    assert.match(text, /direct match lib\/alpha\.rb/)
+    assert.equal(text.split('selected 2 test path(s) from 18 audited check(s)').length - 1, 1)
+    assert.ok(!walk(view).some(n => n.tag === 'summary' && textOf(n).includes('Outputs')))
+  })
+})
