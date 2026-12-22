@@ -13,6 +13,8 @@ import { fileURLToPath } from 'node:url'
 
 const PURE_GEMS = ['json_schemer', 'hana', 'regexp_parser', 'simpleidn']
 const CORE_PATHS = ['bin/giraffe', 'lib', 'scripts', 'prompts', 'schemas', 'references']
+const OPTIONAL_CORE_PATHS = ['bin/giraffe-auspecs-selector']
+const SELECTOR_PATHS = ['bin/giraffe-auspecs-selector', 'scripts/bin/giraffe-auspecs-selector']
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 
 function parseArgs(argv) {
@@ -96,10 +98,20 @@ function resolveGemSource(explicitRuby) {
   throw new Error(`Could not find a Ruby installation containing pure-Ruby gems: ${PURE_GEMS.join(', ')}. Install json_schemer or pass --ruby.`)
 }
 
+function hasGitPath(source, revision, path) {
+  try {
+    execFileSync('git', ['-C', source, 'cat-file', '-e', `${revision}:${path}`], { stdio: 'ignore' })
+    return true
+  } catch {
+    return false
+  }
+}
+
 function stageCore(source, ref, targetDir) {
   const revision = execFileSync('git', ['-C', source, 'rev-parse', '--verify', `${ref}^{commit}`], { encoding: 'utf8' }).trim()
   mkdirSync(targetDir, { recursive: true })
-  const archive = execFileSync('git', ['-C', source, 'archive', '--format=tar', revision, ...CORE_PATHS], { maxBuffer: 64 * 1024 * 1024 })
+  const paths = [...CORE_PATHS, ...OPTIONAL_CORE_PATHS.filter(p => hasGitPath(source, revision, p))]
+  const archive = execFileSync('git', ['-C', source, 'archive', '--format=tar', revision, ...paths], { maxBuffer: 64 * 1024 * 1024 })
   execFileSync('tar', ['-xf', '-', '-C', targetDir], { input: archive })
   // Not part of the Ruby core runtime.
   rmSync(join(targetDir, 'scripts/orca_preview.mjs'), { force: true })
@@ -140,6 +152,14 @@ function verifyBundle(outDir, ruby) {
   }
   const help = execFileSync(ruby, [join(coreDir, 'bin/giraffe'), '--help'], { env: cleanEnv, encoding: 'utf8', timeout: 10000 })
   if (!help.includes('start')) throw new Error('Bundled bin/giraffe --help did not print expected usage.')
+  const selectorPath = SELECTOR_PATHS.map(p => join(coreDir, p)).find(existsSync)
+  if (!selectorPath) throw new Error('Bundled giraffe-auspecs-selector launcher is missing.')
+  const selectorHelp = execFileSync(selectorPath, ['--help'], {
+    env: { ...cleanEnv, GIRAFFE_RUBY: ruby, GIRAFFE_RUBYLIB: rubylib },
+    encoding: 'utf8',
+    timeout: 10000
+  })
+  if (!selectorHelp.includes('Usage:')) throw new Error('Bundled giraffe-auspecs-selector --help did not print expected usage.')
   const probeDir = mkdtempSync(join(tmpdir(), 'orca-giraffe-bundle-check-'))
   try {
     const check = execFileSync(ruby, [

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { after, test } from 'node:test'
@@ -9,7 +9,7 @@ import { discoverRuby } from '../bridge.mjs'
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url))
 const SCRIPT = join(ROOT, 'scripts/check-bundle-integrity.mjs')
-const NAMES = ['revision_match', 'no_native_extensions', 'privacy_wall', 'clean_rubylib_boot']
+const NAMES = ['revision_match', 'no_native_extensions', 'privacy_wall', 'clean_rubylib_boot', 'selector_shim']
 const SHA = 'a'.repeat(40)
 
 const ruby = process.env.GIRAFFE_TEST_RUBY || await discoverRuby()
@@ -43,11 +43,16 @@ const put = (repo, relPath, text = '') => {
   return p
 }
 const STUB_OK = `#!/usr/bin/env ruby\nputs '{"ok":true,"detected":{"stack":"orca_plugin"}}'\n`
-const fixture = ({ rev = SHA, manifest = SHA, stub = STUB_OK } = {}) => {
+const SELECTOR_STUB_OK = `#!/usr/bin/env sh\necho "Usage: giraffe-auspecs-selector [options]"\nexit 0\n`
+const fixture = ({ rev = SHA, manifest = SHA, stub = STUB_OK, selector = SELECTOR_STUB_OK, selectorPath = 'vendor/giraffe-rb/scripts/bin/giraffe-auspecs-selector', selectorMode = 0o755 } = {}) => {
   const repo = tmp()
   if (rev !== null) put(repo, 'core-revision', `${rev}\n`)
   if (manifest !== null) put(repo, 'vendor/manifest.json', JSON.stringify({ core_revision: manifest }))
   if (stub !== null) put(repo, 'vendor/giraffe-rb/bin/giraffe', stub)
+  if (selector !== null) {
+    const sp = put(repo, selectorPath, selector)
+    chmodSync(sp, selectorMode)
+  }
   mkdirSync(join(repo, 'vendor/gems'), { recursive: true })
   mkdirSync(join(repo, 'vendor/giraffe-rb/lib'), { recursive: true })
   for (const g of ['json_schemer', 'hana', 'regexp_parser', 'simpleidn']) mkdirSync(join(repo, 'vendor/gems', g, 'lib'), { recursive: true })
@@ -144,7 +149,7 @@ test('privacy_wall accepts safe placeholder users and skips NUL-containing files
   const r = run(['--repo', repo, '--json'])
   const c = check(r, 'privacy_wall')
   assert.equal(c.ok, true, JSON.stringify(c))
-  assert.equal(r.json.checks.length, 4)
+  assert.equal(r.json.checks.length, 5)
 })
 
 test('privacy_wall does not follow symlinks outside the repo', () => {
@@ -261,4 +266,30 @@ test('CLI usage errors exit 1 with a usage message', () => {
   }
   assert.match(run(['--repo']).err, /--repo requires a value/)
   assert.match(run(['--bogus']).err, /Unknown argument/)
+})
+
+test('selector_shim checks existence, executable bit, clean RUBYLIB --help, and bin/ preference', { skip }, () => {
+  const missing = run(['--repo', fixture({ selector: null }), '--json'])
+  assert.equal(missing.status, 1)
+  assert.equal(check(missing, 'selector_shim').ok, false)
+  assert.match(check(missing, 'selector_shim').summary, /missing/)
+  noLeaks(missing)
+
+  const nonExec = run(['--repo', fixture({ selectorMode: 0o644 }), '--json'])
+  assert.equal(nonExec.status, 1)
+  assert.equal(check(nonExec, 'selector_shim').ok, false)
+  assert.match(check(nonExec, 'selector_shim').summary, /not executable/)
+  noLeaks(nonExec)
+
+  const failing = run(['--repo', fixture({ selector: '#!/usr/bin/env sh\necho "boom" >&2\nexit 2\n' }), '--json'])
+  assert.equal(failing.status, 1)
+  assert.equal(check(failing, 'selector_shim').ok, false)
+  assert.match(check(failing, 'selector_shim').summary, /status 2/)
+  noLeaks(failing)
+
+  const preferred = fixture({ selectorPath: 'vendor/giraffe-rb/bin/giraffe-auspecs-selector' })
+  const prefRun = run(['--repo', preferred, '--json'])
+  assert.equal(prefRun.status, 0, prefRun.out + prefRun.err)
+  assert.equal(check(prefRun, 'selector_shim').details.path, 'vendor/giraffe-rb/bin/giraffe-auspecs-selector')
+  noLeaks(prefRun, preferred)
 })

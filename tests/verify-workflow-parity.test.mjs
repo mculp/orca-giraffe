@@ -61,10 +61,45 @@ test('live repo config passes with all ten fields', { skip }, () => {
   assert.equal(r.json.ok, true)
   assert.deepEqual(r.json.mismatches, [])
   assert.equal(r.json.fields.length, 10)
+  assert.equal(r.json.pin?.ok, true)
+  assert.match(r.json.pin?.digest || '', /^[0-9a-f]{64}$/)
+  assert.equal(r.json.pin?.dangling_deps, 0)
+  assert.equal(r.json.pin?.dangling_edges, 0)
+  assert.equal(r.json.pin?.missing_inputs, 0)
   assert.equal(sha(LIVE), before)
   const h = run([])
   assert.equal(h.status, 0)
   assert.match(h.out, /^PASS/)
+  assert.match(h.out, /pinned graph verified/)
+})
+
+test('graph pin pre-flight rejects missing tool inputs and dangling edge/after references', { skip }, () => {
+  const missingInputs = configWith(
+    liveText.slice(liveText.search(/^workflow:/m)).replace('    inputs: {}\n', '')
+  )
+  const r1 = run(['--config', missingInputs, '--json'])
+  assert.equal(r1.status, 1)
+  assert.equal(r1.json.ok, false)
+  assert.match(r1.json.error, /inputs/i)
+  noLeaks(r1)
+
+  const danglingEdge = configWith(
+    liveText.slice(liveText.search(/^workflow:/m)) + '\n  edges:\n  - from: NO_SUCH_NODE\n    to: PUBLISH\n'
+  )
+  const r2 = run(['--config', danglingEdge, '--json'])
+  assert.equal(r2.status, 1)
+  assert.equal(r2.json.ok, false)
+  assert.match(r2.json.error, /unknown or removed step/i)
+  noLeaks(r2)
+
+  const danglingAfter = configWith(
+    liveText.slice(liveText.search(/^workflow:/m)).replace('    after: []\n', '    after: [NO_SUCH_NODE]\n')
+  )
+  const r3 = run(['--config', danglingAfter, '--json'])
+  assert.equal(r3.status, 1)
+  assert.equal(r3.json.ok, false)
+  assert.match(r3.json.error, /existing node/i)
+  noLeaks(r3)
 })
 
 test('studio fixture exported through export-studio-yaml passes', { skip }, () => {

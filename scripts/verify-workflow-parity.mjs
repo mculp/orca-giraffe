@@ -46,9 +46,32 @@ require "json"
 require "yaml"
 require "giraffe/config"
 require "giraffe/workflows/compiler"
+require "giraffe/workflows/graph"
+require "giraffe/workflows/settings"
+require "giraffe/workflows/validation"
 def fail_with(msg)
   puts JSON.generate({"error" => msg.to_s})
   exit 0
+end
+def verify_pin!(plan, config:)
+  Giraffe::Workflows::Settings.verify!(plan, config: config)
+  Giraffe::Workflows::Validation.new(config).plan!(plan)
+  Giraffe::Workflows::Graph.new(plan)
+  steps = Array(plan["steps"])
+  deps = plan["dependencies"].is_a?(Hash) ? plan["dependencies"] : {}
+  nodes = Array(plan["nodes"])
+  edges = Array(plan["edges"])
+  missing_inputs = nodes.count { |n| n["kind"] == "tool" && !n["inputs"].is_a?(Hash) }
+  raise "tool node missing inputs map" if missing_inputs > 0
+  unscheduled = nodes.map { |n| n["id"] } - steps
+  raise "node(s) missing from compiled steps: #{unscheduled.join(", ")}" unless unscheduled.empty?
+  dangling_deps = deps.sum { |from, list| (Array(list) - steps).size + (steps.include?(from) ? 0 : 1) }
+  raise "dangling dependency reference(s) detected" if dangling_deps > 0
+  dangling_edges = edges.count { |e| !steps.include?(e["from"]) || !steps.include?(e["to"]) }
+  raise "dangling edge reference(s) detected" if dangling_edges > 0
+  digest = plan["digest"]
+  raise "pinned plan digest is missing or invalid" unless digest.is_a?(String) && digest.match?(/\A[0-9a-f]{64}\z/)
+  {"ok" => true, "digest" => digest, "nodes" => nodes.size, "steps" => steps.size, "dangling_deps" => dangling_deps, "dangling_edges" => dangling_edges, "missing_inputs" => missing_inputs}
 end
 req = JSON.parse($stdin.read)
 path = req.fetch("config")
@@ -61,7 +84,7 @@ end
 raw = {} if raw.nil?
 fail_with("invalid configuration: top-level mapping required") unless raw.is_a?(Hash)
 raw = raw.transform_keys(&:to_s)
-out = {"raw_workflow" => raw["workflow"], "plans" => {}, "errors" => {}}
+out = {"raw_workflow" => raw["workflow"], "plans" => {}, "pins" => {}, "errors" => {}}
 req.fetch("jobs").each do |job|
   label = job.fetch("label")
   begin
@@ -76,6 +99,7 @@ req.fetch("jobs").each do |job|
     overrides = job["use_config"] ? {} : {"workflow" => policy}
     config = Giraffe::Config.load(path, overrides: overrides)
     plan = Giraffe::Workflows::Compiler.new(config: config, templates: {}).compile("default")
+    out["pins"][label] = verify_pin!(plan, config: config)
     out["plans"][label] = plan.to_h
   rescue StandardError, ScriptError => e
     out["errors"][label] = e.message.to_s
@@ -219,6 +243,8 @@ export async function verify(opts) {
   if (res.error) fail(res.error)
   for (const [label, msg] of Object.entries(res.errors || {})) fail(`Workflow compile error (${label}): ${msg}`)
   const plans = res.plans
+  const pins = res.pins || {}
+  const pin = plans.config ? pins.config : pins.studio || null
   const mismatches = []
   if (studio) {
     mismatches.push(...comparePlans(plans.studio, plans.yaml, 'exported YAML'))
@@ -227,7 +253,15 @@ export async function verify(opts) {
     mismatches.push(...comparePlans(plans.config, plans.studio, 'synthesized Studio workflow'))
     mismatches.push(...comparePlans(plans.config, plans.yaml, 'exported YAML round trip'))
   }
-  return { ok: mismatches.length === 0, fields: FIELDS, mismatches, mode: studio ? 'studio' : 'config', config: basename(configPath), ...(studio ? { workflow: studio.id } : {}) }
+  return {
+    ok: mismatches.length === 0 && (!pin || pin.ok === true),
+    fields: FIELDS,
+    mismatches,
+    pin,
+    mode: studio ? 'studio' : 'config',
+    config: basename(configPath),
+    ...(studio ? { workflow: studio.id } : {})
+  }
 }
 
 function scrubber() {
@@ -257,7 +291,8 @@ export async function main(argv = process.argv.slice(2), out = process.stdout, e
     if (json) {
       out.write(`${JSON.stringify(cleanDeep(report, scrub), null, 2)}\n`)
     } else if (report.ok) {
-      out.write(`PASS: workflow parity holds across ${FIELDS.length} fields (${FIELDS.join(', ')})\n`)
+      const pinNote = report.pin?.ok ? `; pinned graph verified (${String(report.pin.digest).slice(0, 8)}, ${report.pin.nodes} nodes, ${report.pin.steps} steps)` : ''
+      out.write(`PASS: workflow parity holds across ${FIELDS.length} fields (${FIELDS.join(', ')})${pinNote}\n`)
     } else {
       out.write(`FAIL: ${report.mismatches.length} mismatch(es)\n`)
       for (const m of report.mismatches) out.write(`  - ${safe(m.field)} (vs ${safe(m.against)})\n`)
