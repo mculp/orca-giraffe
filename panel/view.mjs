@@ -5,6 +5,7 @@ import { breadcrumb, childrenView } from './project-view.mjs'
 import { isParent } from './project-model.mjs'
 import { projectSummaryView } from './project-summary.mjs'
 import { initCard } from './init-view.mjs'
+import { FALLBACK_REASONS, selectorSummaryPill } from './selector-view.mjs'
 
 const paths = {
   studio: 'M3 3h7v6H3zM14 15h7v6h-7zM6.5 9v6a3 3 0 0 0 3 3H14M14 6h7m-3.5-3.5v7',
@@ -561,6 +562,8 @@ function summary({ run, preview, error, draft, tab }) {
     if (run.workflow.digest) workflow.title = 'Pinned workflow ' + run.workflow.digest
     header.append(workflow)
   }
+  const selectorPill = selectorSummaryPill(run)
+  if (selectorPill) header.append(selectorPill)
   if (preview) header.append(el('div', 'notice', run.status === 'planned' && run.ticket?.pull_request ?
     'Sample run. Findings and takeover plan ready. No code changes or draft PR.' :
     'Sample run. No branch pushed or draft PR opened.'))
@@ -768,6 +771,8 @@ function reportView(report) {
   for (const warning of report.warnings) box.append(el('p', 'reason failed', warning))
   if (report.fallback) {
     box.append(el('p', 'reason failed', report.fallback.label + '. Action taken: ' + report.fallback.action + '.'))
+    const hint = Object.hasOwn(FALLBACK_REASONS, report.fallback.code) ? FALLBACK_REASONS[report.fallback.code] : ''
+    if (hint) box.append(el('p', 'reason muted', hint))
   }
   if (report.selected.length) {
     box.append(el('strong', 'tool-head', 'Selected'), list(report.selected.map(row => [el('code', '', row.path), ' · ' + row.reason]), ''))

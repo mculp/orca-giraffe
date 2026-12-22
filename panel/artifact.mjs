@@ -1,5 +1,6 @@
 import { button, el, icon, short } from './view.mjs'
 import { evidenceState, names, sandiStatus, title } from './model.mjs'
+import { extractSelectorPayload, renderSelectorArtifact } from './selector-view.mjs'
 
 const labels = {
   ac_audit: 'Acceptance criteria', unmet_rulings: 'Unmet criteria', clauses: 'Acceptance criteria', missed: 'Additional criteria',
@@ -165,7 +166,20 @@ function isToolResult(record) {
   return isPlain(content) && (typeof content.pass === 'boolean' || (isPlain(content.outputs) && typeof content.outputs.pass === 'boolean'))
 }
 
-function toolResult(record, ctx) {
+function omitKeys(object, keys, wrapped, skipKeys) {
+  const rest = {}
+  for (const [key, value] of Object.entries(object)) {
+    if (key === 'outputs' && wrapped) {
+      const extra = Object.fromEntries(Object.entries(value).filter(([k]) => !keys.includes(k) && !skipKeys.includes(k)))
+      if (Object.keys(extra).length) rest.outputs = extra
+    } else if (!keys.includes(key) && (wrapped || !skipKeys.includes(key))) {
+      rest[key] = value
+    }
+  }
+  return rest
+}
+
+function toolResult(record, ctx, selector = null) {
   const content = isPlain(record.content) ? record.content : {}
   const wrapped = isPlain(content.outputs)
   const handled = ['pass', 'summary', 'errors', 'warnings']
@@ -178,6 +192,7 @@ function toolResult(record, ctx) {
   }
   const summary = scrubText(pick('summary'))
   if (summary) items.push(field('summary', summary))
+  if (selector) items.push(...renderSelectorArtifact(selector))
   const errors = uniqueLines(pick('errors'))
   if (errors.length) {
     const details = el('details', 'reader-section',
@@ -191,13 +206,7 @@ function toolResult(record, ctx) {
     items.push(el('div', 'notice', el('ul', 'doctor-checks', ...warnings.map(line =>
       el('li', 'doctor-check warn', icon('alert'), el('div', 'doctor-check-body', line))))))
   }
-  const rest = {}
-  for (const [key, value] of Object.entries(content)) {
-    if (key === 'outputs' && wrapped) {
-      const extra = Object.fromEntries(Object.entries(value).filter(([k]) => !handled.includes(k)))
-      if (Object.keys(extra).length) rest.outputs = extra
-    } else if (!handled.includes(key)) rest[key] = value
-  }
+  const rest = omitKeys(content, handled, selector ? selector.wrapped : wrapped, selector ? selector.handledKeys : [])
   return [...items, ...fields(rest, true, ctx)]
 }
 
@@ -262,11 +271,19 @@ function botFeedback(record, ctx) {
   return [...items.filter(Boolean), ...fields(scrubDeep(rest), true, ctx)]
 }
 
+function selectorResult(record, ctx, selector) {
+  const content = isPlain(record.content) ? record.content : {}
+  const rest = omitKeys(content, [], selector.wrapped, selector.handledKeys)
+  return [...renderSelectorArtifact(selector), ...fields(scrubDeep(rest), true, ctx)]
+}
+
 export function readable(record) {
   const ctx = { path: '', truncated: record.truncated || {}, clauseStatements: record.clause_statements || {}, openAll: record.family === 'worktree_manifest' }
+  const selector = record.family === 'verification' || record.family === 'bot_feedback' ? null : extractSelectorPayload(record)
   const items = record.family === 'verification' ? verification(record) :
     record.family === 'bot_feedback' ? botFeedback(record, ctx) :
-    isToolResult(record) ? toolResult(record, ctx) : fields(record.content, true, ctx)
+    isToolResult(record) ? toolResult(record, ctx, selector) :
+    selector ? selectorResult(record, ctx, selector) : fields(record.content, true, ctx)
   return el('div', 'reader-fields', ...(items.length ? items : [el('p', 'hint', 'No further details recorded.')]))
 }
 

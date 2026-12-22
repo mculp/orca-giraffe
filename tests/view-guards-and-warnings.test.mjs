@@ -192,3 +192,35 @@ test('resume suggestions are capped at the engine ceilings and omitted at them',
 test('resume guide tells operators to substitute their executable and journal path', () => {
   assert.match(paused('max_model_calls', '60/60').text, /in place of bin\/giraffe[\s\S]*custom runs_dir/)
 })
+
+test('Run Inspector shows Auspecs selector summary pill and fallback hint without altering non-selector runs', () => {
+  const plain = renderTab(samples[0], 'Workflow')
+  assert.doesNotMatch(plain.text, /Selector ·|Fallback · full suite/)
+
+  const withFallback = renderTab({
+    ...samples[0],
+    nodes: [
+      ...samples[0].nodes,
+      {
+        id: 'TEST-SELECT',
+        kind: 'tool',
+        name: 'Select tests',
+        status: 'completed',
+        dependencies: [],
+        artifacts: [],
+        attempts: [],
+        report: {
+          tool: 'auspecs',
+          selection: {
+            status: 'fallback',
+            reason_code: 'audit_invalid',
+            action: 'ran the full configured test set',
+            selected: []
+          }
+        }
+      }
+    ]
+  }, 'Workflow')
+  assert.match(withFallback.text, /Fallback · full suite/)
+  assert.match(withFallback.text, /audit_invalid/)
+})
