@@ -370,3 +370,160 @@ test('expanded fallback step with zero tests ran does not claim the full suite e
     assert.doesNotMatch(full, /so the full suite ran/i)
   })
 })
+
+test('truncated selector payloads display true total count on summary pill and artifact card', async () => {
+  const tests24 = Array.from({ length: 24 }, (_, i) => ({
+    path: `test/unit/spec_${String(i + 1).padStart(2, '0')}_test.rb`,
+    reason: `touched lib/spec_${i + 1}.rb`
+  }))
+
+  // Exact giraffe-rb PR #100 shape on node.selector (truncated inside selector object)
+  const runWithNodeSelector = {
+    ...samples[0],
+    nodes: [
+      ...samples[0].nodes,
+      {
+        id: 'SELECT-TESTS',
+        kind: 'tool',
+        name: 'Select tests',
+        status: 'completed',
+        dependencies: [],
+        artifacts: [],
+        attempts: [],
+        selector: {
+          role: 'selector',
+          tool: 'auspecs',
+          tests: tests24,
+          fallback: false,
+          reason: 'selected 35 test path(s) from 120 audited check(s)',
+          truncated: { 'outputs.tests': 35 }
+        }
+      }
+    ]
+  }
+
+  // Exact giraffe-rb PR #100 shape on runs.artifact response (truncated sibling of content)
+  const artifactRecord = {
+    family: 'tool_result',
+    limited: true,
+    truncated: { 'outputs.tests': 35 },
+    content: {
+      tool: 'auspecs',
+      role: 'selector',
+      outputs: {
+        tests: tests24,
+        fallback: false,
+        reason: 'selected 35 test path(s) from 120 audited check(s)'
+      }
+    }
+  }
+
+  const info = extractSelectorPayload(artifactRecord)
+  assert.equal(info.kind, 'narrowed')
+  assert.equal(info.tests.length, 24)
+  assert.equal(info.totalCount, 35)
+  assert.equal(info.truncated, true)
+
+  await withFakeDom(({ walk, textOf }) => {
+    const tree = inspect({ run: runWithNodeSelector, tab: 'Workflow', preview: false })
+    const summaryText = textOf(tree)
+    assert.match(summaryText, /Selector · 35 tests/)
+    assert.doesNotMatch(summaryText, /Selector · 24 tests/)
+
+    const pill = selectorSummaryPill(runWithNodeSelector)
+    assert.equal(pill.title, 'Showing 24 of 35 selected tests')
+
+    const view = readable(artifactRecord)
+    const all = walk(view)
+    const full = textOf(view)
+    assert.match(full, /Selector · 35 tests/)
+    assert.match(full, /Showing 24 of 35 selected tests/)
+    assert.match(full, /\+16 more tests/)
+    const countSpan = all.find(n => n.tag === 'span' && n.className === 'count')
+    assert.equal(textOf(countSpan), '24 of 35')
+    assert.ok(!all.some(n => n.tag === 'summary' && textOf(n).includes('Truncated')))
+  })
+})
+
+test('truncated selector edge cases handle boolean, numeric, smaller-than-visible, unwrapped, and XSS inputs safely', async () => {
+  const tests3 = [
+    { path: 'test/a_test.rb', reason: 'r1' },
+    { path: 'test/b_test.rb', reason: 'r2' },
+    { path: 'test/c_test.rb', reason: 'r3' }
+  ]
+
+  // Boolean true without explicit total
+  const boolInfo = extractSelectorPayload({
+    family: 'selector',
+    content: { tests: tests3, fallback: false, reason: 'narrowed', truncated: true }
+  })
+  assert.equal(boolInfo.totalCount, 3)
+  assert.equal(boolInfo.truncated, true)
+
+  // Numeric total
+  const numInfo = extractSelectorPayload({
+    family: 'selector',
+    content: { tests: tests3, fallback: false, reason: 'narrowed', truncated: 12 }
+  })
+  assert.equal(numInfo.totalCount, 12)
+  assert.equal(numInfo.truncated, true)
+
+  // Unwrapped object keyed by 'tests'
+  const unwrappedInfo = extractSelectorPayload({
+    family: 'selector',
+    content: { tests: tests3, fallback: false, reason: 'narrowed', truncated: { tests: 9 } }
+  })
+  assert.equal(unwrappedInfo.totalCount, 9)
+  assert.equal(unwrappedInfo.truncated, true)
+
+  // Smaller-than-visible or malformed/XSS truncated values are ignored cleanly
+  const badValues = [
+    { 'outputs.tests': 2 },
+    { 'outputs.tests': '<script>alert(1)</script>' },
+    { 'outputs.tests': -5 },
+    { 'outputs.tests': 3.5 },
+    { other_field: 99 },
+    false,
+    0,
+    '35'
+  ]
+  for (const bad of badValues) {
+    const info = extractSelectorPayload({
+      family: 'selector',
+      content: { tests: tests3, fallback: false, reason: 'narrowed', truncated: bad }
+    })
+    assert.equal(info.totalCount, 3, JSON.stringify(bad))
+    assert.equal(info.truncated, false, JSON.stringify(bad))
+  }
+
+  // Selector with non-selector truncated key keeps other_field visible instead of hiding it
+  const mixed = extractSelectorPayload({
+    family: 'selector',
+    content: { tests: tests3, fallback: false, reason: 'narrowed', truncated: { other_field: 99 } }
+  })
+  assert.ok(!mixed.handledKeys.includes('truncated'))
+
+  await withFakeDom(({ walk, textOf }) => {
+    const boolNodes = renderSelectorArtifact(boolInfo)
+    const boolText = boolNodes.map(textOf).join(' ')
+    assert.match(boolText, /Selector · 3\+ tests/)
+    assert.match(boolText, /Showing first 3 selected tests \(truncated\)/)
+
+    const numNodes = renderSelectorArtifact(numInfo)
+    const numText = numNodes.map(textOf).join(' ')
+    assert.match(numText, /Selector · 12 tests/)
+    assert.match(numText, /Showing 3 of 12 selected tests/)
+
+    const xssView = readable({
+      family: 'selector',
+      content: {
+        tests: tests3,
+        fallback: false,
+        reason: 'ok',
+        truncated: { 'outputs.tests': '<img src=x onerror=alert(1)>' }
+      }
+    })
+    assert.ok(!walk(xssView).some(n => n.tag === 'img'))
+    assert.match(textOf(xssView), /Selector · 3 tests/)
+  })
+})

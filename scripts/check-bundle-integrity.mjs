@@ -194,9 +194,8 @@ function bootEnv(repo) {
   return env
 }
 
-async function checkBoot(repo) {
-  const name = 'clean_rubylib_boot'
-  const scrub = text => {
+function scrubWith(repo) {
+  return text => {
     let s = String(text ?? '')
     const home = homedir()
     s = s.split(repo).join('.')
@@ -205,9 +204,19 @@ async function checkBoot(repo) {
     if (home && home.length > 1) s = s.split(home).join('~')
     return s.replace(/\/(?:Users|home|private|tmp|var)\/[^\s),;"']+/g, '<path>')
   }
-  const failWith = (summary, extra = {}) => ({ name, ok: false, summary, details: extra })
+}
+
+async function resolveRuby() {
   let ruby = process.env.GIRAFFE_TEST_RUBY
   if (!ruby) { try { ruby = await discoverRuby() } catch { ruby = null } }
+  return ruby || null
+}
+
+async function checkBoot(repo) {
+  const name = 'clean_rubylib_boot'
+  const scrub = scrubWith(repo)
+  const failWith = (summary, extra = {}) => ({ name, ok: false, summary, details: extra })
+  const ruby = await resolveRuby()
   if (!ruby) return failWith('no suitable Ruby 3.3+ was found')
   const bin = join(repo, 'vendor/giraffe-rb/bin/giraffe')
   const libDirs = [join(repo, 'vendor/giraffe-rb/lib'), ...RUNTIME_GEMS.map(g => join(repo, 'vendor/gems', g, 'lib'))]
@@ -236,9 +245,59 @@ async function checkBoot(repo) {
   return { name, ok: true, summary: `bundled giraffe booted cleanly; detected stack ${scrub(stack)}`, details: { stack: scrub(stack) } }
 }
 
+const SELECTOR_SHIM_CANDIDATES = [
+  'vendor/giraffe-rb/bin/giraffe-auspecs-selector',
+  'vendor/giraffe-rb/scripts/bin/giraffe-auspecs-selector'
+]
+
+async function checkSelectorShim(repo) {
+  const name = 'selector_shim'
+  const scrub = scrubWith(repo)
+  const failWith = (summary, violations = [], extra = {}) => ({ name, ok: false, summary, details: { ...extra, violations } })
+  const realRepo = realOrNull(repo) || repo
+  let chosen = null
+  let chosenStat = null
+  for (const candidate of SELECTOR_SHIM_CANDIDATES) {
+    const abs = join(repo, candidate)
+    const st = lstatOrNull(abs)
+    if (!st) continue
+    if (st.isSymbolicLink() || !st.isFile()) {
+      return failWith(`${candidate} is not a regular file`, [`${candidate}: symlink or not a regular file`])
+    }
+    const realTarget = realOrNull(abs)
+    if (!realTarget || !insideDir(realRepo, realTarget)) {
+      return failWith(`${candidate} escapes repository`, [`${candidate}: escapes repository`])
+    }
+    chosen = candidate
+    chosenStat = st
+    break
+  }
+  if (!chosen) {
+    return failWith('bundled giraffe-auspecs-selector shim is missing', [
+      `missing ${SELECTOR_SHIM_CANDIDATES.join(' or ')}`
+    ])
+  }
+  if ((chosenStat.mode & 0o111) === 0) {
+    return failWith(`${chosen} is not executable`, [`${chosen}: missing executable permission`])
+  }
+  const ruby = await resolveRuby()
+  if (!ruby) return failWith('no suitable Ruby 3.3+ was found', ['no suitable Ruby 3.3+ was found'])
+  const baseEnv = bootEnv(repo)
+  const env = { ...baseEnv, GIRAFFE_RUBY: ruby, GIRAFFE_RUBYLIB: baseEnv.RUBYLIB }
+  const r = spawnSync(join(repo, chosen), ['--help'], {
+    env, encoding: 'utf8', timeout: 30000, maxBuffer: 4 * 1024 * 1024, shell: false
+  })
+  if (r.error) return failWith(`bundled selector shim could not run: ${scrub(r.error.code || r.error.message)}`, [scrub(r.error.code || r.error.message)])
+  if (r.status !== 0) {
+    const tail = scrub((r.stderr || '').trim().split('\n').slice(-3).join(' '))
+    return failWith(`bundled selector shim exited with status ${r.status}`, [tail || `exit ${r.status}`])
+  }
+  return { name, ok: true, summary: `${chosen} is executable and exits 0 on --help`, details: { path: chosen, violations: [] } }
+}
+
 export async function runChecks(repoDir = process.cwd()) {
   const repo = resolve(repoDir)
-  const checks = [checkRevision(repo), checkNative(repo), checkPrivacy(repo), await checkBoot(repo)]
+  const checks = [checkRevision(repo), checkNative(repo), checkPrivacy(repo), await checkBoot(repo), await checkSelectorShim(repo)]
   return { ok: checks.every(c => c.ok), checks }
 }
 

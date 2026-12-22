@@ -98,10 +98,72 @@ function matchesSelectorShape(obj, family = '') {
   return false
 }
 
-function buildInfo(src, { wrapped = false, explicitCode = '', ranEmpty = false } = {}) {
+function positiveInt(value) {
+  return typeof value === 'number' && Number.isInteger(value) && value > 0 ? value : null
+}
+
+function readTruncatedEntry(value, wrapped) {
+  if (typeof value === 'boolean') return { flagged: value, total: null }
+  const direct = positiveInt(value)
+  if (direct !== null) return { flagged: true, total: direct }
+  if (!isPlain(value)) return { flagged: false, total: null }
+  const preferred = wrapped
+    ? ['outputs.tests', 'tests']
+    : ['outputs.tests', 'tests']
+  for (const key of preferred) {
+    const count = positiveInt(value[key])
+    if (count !== null) return { flagged: true, total: count }
+  }
+  return { flagged: false, total: null }
+}
+
+function resolveTruncation(src, recordTruncated, visibleCount, wrapped) {
+  const fromSrc = readTruncatedEntry(src?.truncated, wrapped)
+  const fromRecord = readTruncatedEntry(recordTruncated, wrapped)
+  const totalCandidate = fromSrc.total ?? fromRecord.total
+  if (totalCandidate !== null && totalCandidate > visibleCount) {
+    return { totalCount: totalCandidate, truncated: true }
+  }
+  if (fromSrc.flagged && fromSrc.total === null) {
+    return { totalCount: visibleCount, truncated: true }
+  }
+  if (fromRecord.flagged && fromRecord.total === null) {
+    return { totalCount: visibleCount, truncated: true }
+  }
+  return { totalCount: visibleCount, truncated: false }
+}
+
+function selectorBadgeText(info) {
+  const count = info.totalCount ?? info.tests.length
+  const hasUnknownExtra = info.truncated && count === info.tests.length
+  const display = hasUnknownExtra ? count + '+' : String(count)
+  return 'Selector · ' + display + (count === 1 && !hasUnknownExtra ? ' test' : ' tests')
+}
+
+function truncationNote(info) {
+  if (!info.truncated) return null
+  const shown = info.tests.length
+  if (info.totalCount > shown) {
+    return 'Showing ' + shown + ' of ' + info.totalCount + ' selected tests'
+  }
+  return 'Showing first ' + shown + ' selected ' + (shown === 1 ? 'test' : 'tests') + ' (truncated)'
+}
+
+function shouldHandleTruncated(value) {
+  if (value === undefined) return false
+  if (typeof value === 'boolean' || positiveInt(value) !== null) return true
+  if (!isPlain(value)) return false
+  const keys = Object.keys(value)
+  return keys.length > 0 && keys.every(k => k === 'outputs.tests' || k === 'tests')
+}
+
+function buildInfo(src, { wrapped = false, explicitCode = '', ranEmpty = false, truncated: recordTruncated = undefined } = {}) {
   const rawTests = Array.isArray(src.tests) ? src.tests : []
   const tests = rawTests.map(normalizeTestRow).filter(Boolean)
   const reason = scrub(src.reason)
+  const handledKeys = shouldHandleTruncated(src.truncated)
+    ? ['tests', 'fallback', 'reason', 'truncated']
+    : ['tests', 'fallback', 'reason']
   const isFallback = src.fallback === true || tests.length === 0
   if (isFallback) {
     const parsed = parseFallbackReason(reason, explicitCode)
@@ -110,25 +172,30 @@ function buildInfo(src, { wrapped = false, explicitCode = '', ranEmpty = false }
       fallback: true,
       ranEmpty,
       tests: [],
+      totalCount: 0,
+      truncated: false,
       reason: parsed.raw,
       code: parsed.code,
       detail: parsed.detail,
       explanation: parsed.explanation,
       wrapped,
-      handledKeys: ['tests', 'fallback', 'reason']
+      handledKeys
     }
   }
+  const { totalCount, truncated } = resolveTruncation(src, recordTruncated, tests.length, wrapped)
   return {
     kind: 'narrowed',
     fallback: false,
     ranEmpty,
     tests,
+    totalCount,
+    truncated,
     reason,
     code: '',
     detail: '',
     explanation: '',
     wrapped,
-    handledKeys: ['tests', 'fallback', 'reason']
+    handledKeys
   }
 }
 
@@ -138,11 +205,13 @@ export function extractSelectorPayload(record) {
   if (NON_SELECTOR_FAMILIES.has(family)) return null
   const content = record.content
   if (!isPlain(content)) return null
+  const recordTruncated = record.truncated
   if (isPlain(content.outputs) && matchesSelectorShape(content.outputs, family)) {
-    return buildInfo(content.outputs, { wrapped: true })
+    const outerTruncated = content.truncated !== undefined ? content.truncated : recordTruncated
+    return buildInfo(content.outputs, { wrapped: true, truncated: outerTruncated })
   }
   if (matchesSelectorShape(content, family)) {
-    return buildInfo(content, { wrapped: false })
+    return buildInfo(content, { wrapped: false, truncated: recordTruncated })
   }
   return null
 }
@@ -155,8 +224,10 @@ function testItem(row) {
 }
 
 function narrowedView(info) {
-  const count = info.tests.length
-  const label = 'Selector · ' + count + (count === 1 ? ' test' : ' tests')
+  const shown = info.tests.length
+  const total = info.totalCount ?? shown
+  const hasLargerTotal = total > shown
+  const label = selectorBadgeText(info)
   const items = [
     el('div', 'meta', el('span', 'badge current', label), el('span', 'muted', 'Narrowed'))
   ]
@@ -168,8 +239,13 @@ function narrowedView(info) {
   const visible = info.tests.slice(0, MAX_VISIBLE_TESTS)
   const hidden = info.tests.slice(MAX_VISIBLE_TESTS)
   const listEl = el('ol', '', ...visible.map(testItem))
+  const countText = hasLargerTotal
+    ? shown + ' of ' + total
+    : info.truncated
+      ? shown + '+'
+      : String(total)
   const section = el('details', 'reader-section',
-    el('summary', '', icon('arrow'), 'Selected tests', el('span', 'count', String(count))),
+    el('summary', '', icon('arrow'), 'Selected tests', el('span', 'count', countText)),
     listEl)
   if (hidden.length) {
     const more = el('details', 'reader-section',
@@ -178,6 +254,8 @@ function narrowedView(info) {
       el('ol', '', ...hidden.map(testItem)))
     section.append(more)
   }
+  const note = truncationNote(info)
+  if (note) section.append(el('p', 'reader-note', note))
   section.open = true
   items.push(section)
   return items
@@ -265,12 +343,12 @@ export function selectorSummaryPill(run) {
       info.code ? el('code', 'init-chip', info.code) : null)
     : info.kind === 'narrowed'
       ? el('div', 'meta',
-        el('span', 'badge current', 'Selector · ' + info.tests.length + (info.tests.length === 1 ? ' test' : ' tests')),
+        el('span', 'badge current', selectorBadgeText(info)),
         el('span', 'muted', 'Narrowed'))
       : el('div', 'meta',
         el('span', 'badge paused', 'Fallback · full suite'),
         info.code ? el('code', 'init-chip', info.code) : null)
-  const tip = info.explanation || info.reason
+  const tip = info.explanation || truncationNote(info) || info.reason
   if (tip) row.title = tip
   return row
 }
