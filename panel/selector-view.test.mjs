@@ -102,11 +102,11 @@ test('parseFallbackReason extracts machine codes, scrubs local paths, and handle
   const unknown = parseFallbackReason('future_reason: planner reported surprise')
   assert.equal(unknown.code, 'future_reason')
   assert.equal(unknown.detail, 'planner reported surprise')
-  assert.match(unknown.explanation, /full test suite for safety/i)
+  assert.match(unknown.explanation, /narrowing was skipped/i)
 
   const proto = parseFallbackReason('weird', 'toString')
   assert.equal(proto.code, 'toString')
-  assert.match(proto.explanation, /full test suite for safety/i)
+  assert.match(proto.explanation, /narrowing was skipped/i)
 
   const explicit = parseFallbackReason('ran the full configured test set', 'node_overrides')
   assert.equal(explicit.code, 'node_overrides')
@@ -196,17 +196,17 @@ test('fallback selector artifacts render amber badge, exact code, explanation, a
     {
       content: { tests: [], reason: 'plan_full: the planner chose the full suite (config_changed)' },
       code: 'plan_full',
-      match: /full suite for safety/i
+      match: /declined to narrow/i
     },
     {
       content: { tests: [], fallback: false, reason: 'unexpected empty result' },
       code: '',
-      match: /full test suite for safety/i
+      match: /narrowing was skipped/i
     },
     {
       content: { tests: [], fallback: true, reason: 'custom_unknown_code: something new happened' },
       code: 'custom_unknown_code',
-      match: /full test suite for safety/i
+      match: /narrowing was skipped/i
     }
   ]
 
@@ -330,5 +330,43 @@ test('Run Inspector summary pill surfaces narrowed and fallback selector state f
     const fallbackText = textOf(fallbackTree)
     assert.ok(fallbackAll.some(n => n.className === 'badge paused' && textOf(n) === 'Fallback · full suite'))
     assert.match(fallbackText, /planner_unavailable/)
+  })
+})
+
+test('expanded fallback step with zero tests ran does not claim the full suite executed', async () => {
+  const zeroRanRun = {
+    ...samples[0],
+    nodes: [
+      ...samples[0].nodes,
+      {
+        id: 'RUN-TESTS',
+        kind: 'tool',
+        name: 'Run tests',
+        status: 'failed',
+        run_state: 'failed',
+        dependencies: [],
+        artifacts: [],
+        attempts: [],
+        report: {
+          tool: 'runner',
+          selection: {
+            status: 'fallback',
+            reason_code: 'selection_empty',
+            action: 'ran the full configured test set',
+            selected: [],
+            ran: []
+          }
+        }
+      }
+    ]
+  }
+  await withFakeDom(({ walk, textOf }) => {
+    const tree = inspect({ run: zeroRanRun, tab: 'Workflow', node: 'RUN-TESTS', preview: false })
+    const all = walk(tree)
+    const full = textOf(tree)
+    assert.ok(all.some(n => n.className === 'badge failed' && textOf(n) === 'Fallback · no tests ran'))
+    assert.match(full, /No tests ran\. This is not a pass\./)
+    assert.match(full, /narrowing was skipped/i)
+    assert.doesNotMatch(full, /so the full suite ran/i)
   })
 })

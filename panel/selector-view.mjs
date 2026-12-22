@@ -25,22 +25,22 @@ export const FALLBACK_REASONS = Object.freeze({
   planner_failed: 'The Auspecs planner exited with a non-zero status. Inspect planner stderr and re-run locally.',
   plan_malformed: 'The planner output was not a valid Plan v1 JSON object. Upgrade or verify the planner output format.',
   plan_unsupported: 'The planner returned an unsupported Plan version or mode. Upgrade the planner to emit Plan v1.',
-  plan_full: 'The planner chose the full suite for safety (for example, unmapped or high-risk changes).',
+  plan_full: 'The planner declined to narrow this run (for example, unmapped or high-risk changes).',
   base_mismatch: 'The plan was computed for a different base commit. Re-run selection against the current base commit.',
   candidate_mismatch: 'The plan was not pinned to the current candidate commit. Re-run selection against the HEAD commit.',
   inventory_mismatch: 'The plan checks did not match the audit inventory or contained duplicates. Regenerate the audit file.',
-  selection_empty: 'The plan selected zero tests, so the full suite ran as a fail-safe.',
+  selection_empty: 'The plan selected zero tests, so narrowing was skipped.',
   required_missing: 'The plan omitted one or more always-run checks from the audit. Update the planner or audit rules.',
-  selection_too_large: 'Selected test paths exceeded the maximum limit (500), so the full suite ran instead.',
+  selection_too_large: 'Selected test paths exceeded the maximum limit (500), so narrowing was skipped.',
   selection_unsafe: 'A selected path was not a plain test file inside the worktree. Check path safety in the audit and planner.',
   invalid_request: 'The selector CLI received missing or invalid flags. Pass a valid --config path and supported options.',
   adapter_error: 'An unexpected error occurred in the selector adapter. Inspect the reason detail and re-run.',
-  selection_invalid: 'The selector output failed validation, so the full suite ran instead.',
-  selection_unavailable: 'The selector output was unavailable, so the full suite ran instead.',
+  selection_invalid: 'The selector output failed validation, so narrowing was skipped.',
+  selection_unavailable: 'The selector output was unavailable, so narrowing was skipped.',
   selection_stale: 'The selection was made for an earlier candidate commit. Re-run selection for the current commit.'
 })
 
-const DEFAULT_FALLBACK_EXPLANATION = 'The selector fell back to the full test suite for safety.'
+const DEFAULT_FALLBACK_EXPLANATION = 'Narrowing was skipped as a fail-safe.'
 
 const isPlain = value => value != null && typeof value === 'object' && !Array.isArray(value)
 const scrub = value => typeof value === 'string' ? value.replace(HOME_PATH_RE, '<local path>').trim() : ''
@@ -98,7 +98,7 @@ function matchesSelectorShape(obj, family = '') {
   return false
 }
 
-function buildInfo(src, { wrapped = false, explicitCode = '' } = {}) {
+function buildInfo(src, { wrapped = false, explicitCode = '', ranEmpty = false } = {}) {
   const rawTests = Array.isArray(src.tests) ? src.tests : []
   const tests = rawTests.map(normalizeTestRow).filter(Boolean)
   const reason = scrub(src.reason)
@@ -108,6 +108,7 @@ function buildInfo(src, { wrapped = false, explicitCode = '' } = {}) {
     return {
       kind: 'fallback',
       fallback: true,
+      ranEmpty,
       tests: [],
       reason: parsed.raw,
       code: parsed.code,
@@ -120,6 +121,7 @@ function buildInfo(src, { wrapped = false, explicitCode = '' } = {}) {
   return {
     kind: 'narrowed',
     fallback: false,
+    ranEmpty,
     tests,
     reason,
     code: '',
@@ -191,7 +193,7 @@ function fallbackView(info) {
       el('code', 'reader-value', info.code)))
   }
   card.append(el('div', 'reader-field',
-    el('span', 'reader-label', 'Why full suite ran'),
+    el('span', 'reader-label', 'Why narrowing fell back'),
     el('p', 'reader-value', info.explanation)))
   if (info.detail) {
     card.append(el('div', 'reader-field',
@@ -213,11 +215,12 @@ function fromSelectionReport(selection) {
   if (!isPlain(selection)) return null
   const code = scrub(selection.reason_code)
   const selected = Array.isArray(selection.selected) ? selection.selected.map(normalizeTestRow).filter(Boolean) : []
+  const ranEmpty = Array.isArray(selection.ran) && selection.ran.length === 0
   if (selection.status === 'fallback' || code) {
-    return buildInfo({ tests: [], fallback: true, reason: selection.action || '' }, { explicitCode: code })
+    return buildInfo({ tests: [], fallback: true, reason: selection.action || '' }, { explicitCode: code, ranEmpty })
   }
   if (selection.status === 'applied' && selected.length) {
-    return buildInfo({ tests: selected, fallback: false, reason: selection.action || '' })
+    return buildInfo({ tests: selected, fallback: false, reason: selection.action || '' }, { ranEmpty })
   }
   return null
 }
@@ -256,13 +259,17 @@ export function extractRunSelector(run) {
 export function selectorSummaryPill(run) {
   const info = extractRunSelector(run)
   if (!info) return null
-  const row = info.kind === 'narrowed'
+  const row = info.ranEmpty
     ? el('div', 'meta',
-      el('span', 'badge current', 'Selector · ' + info.tests.length + (info.tests.length === 1 ? ' test' : ' tests')),
-      el('span', 'muted', 'Narrowed'))
-    : el('div', 'meta',
-      el('span', 'badge paused', 'Fallback · full suite'),
+      el('span', 'badge failed', info.kind === 'narrowed' ? 'Selector · no tests ran' : 'Fallback · no tests ran'),
       info.code ? el('code', 'init-chip', info.code) : null)
+    : info.kind === 'narrowed'
+      ? el('div', 'meta',
+        el('span', 'badge current', 'Selector · ' + info.tests.length + (info.tests.length === 1 ? ' test' : ' tests')),
+        el('span', 'muted', 'Narrowed'))
+      : el('div', 'meta',
+        el('span', 'badge paused', 'Fallback · full suite'),
+        info.code ? el('code', 'init-chip', info.code) : null)
   const tip = info.explanation || info.reason
   if (tip) row.title = tip
   return row
