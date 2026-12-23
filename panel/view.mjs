@@ -3,9 +3,9 @@ import { kinds } from './studio-model.mjs'
 import { canEdit, connection, editView } from './gate.mjs'
 import { breadcrumb, childrenView } from './project-view.mjs'
 import { isParent } from './project-model.mjs'
-import { projectSummaryView } from './project-summary.mjs'
+import { projectRowBadge, projectSummaryView } from './project-summary.mjs'
 import { initCard } from './init-view.mjs'
-import { FALLBACK_REASONS, selectorSummaryPill } from './selector-view.mjs'
+import { FALLBACK_REASONS, selectorRowBadge, selectorSummaryPill } from './selector-view.mjs'
 
 const paths = {
   studio: 'M3 3h7v6H3zM14 15h7v6h-7zM6.5 9v6a3 3 0 0 0 3 3H14M14 6h7m-3.5-3.5v7',
@@ -120,6 +120,32 @@ function rowStatus(row, { preview, run }) {
   return draftFor(run) ? 'draft_pr' : 'unconfirmed'
 }
 
+function rowCostText(row) {
+  if (amount(row?.settled_usd) === null && amount(row?.charged_usd) === null && amount(row?.reserved_usd) === null) return ''
+  const { settled, reserved } = costSplit(row)
+  const formatUsd = value => value >= 1e-8 && value < 0.01 ? '$' + value.toFixed(8).replace(/0+$/, '') : money(value)
+  return reserved > 0 ? `${formatUsd(settled)} (+${formatUsd(reserved)} held)` : formatUsd(settled)
+}
+
+function rowMetaDetails(row) {
+  const parts = []
+  if (typeof row?.parent_run_id === 'string' && row.parent_run_id.trim()) {
+    parts.push('child of ' + short(row.parent_run_id.trim()))
+  }
+  const cost = rowCostText(row)
+  if (cost) parts.push(cost)
+  return parts.length ? el('span', 'muted', parts.join(' · ')) : null
+}
+
+function projectLaunchErrorBadge(row) {
+  const count = row?.kind === 'project' && Number.isInteger(row.child_launch_error_count) && row.child_launch_error_count > 0
+    ? row.child_launch_error_count : 0
+  if (!count) return null
+  const node = el('span', 'badge failed', count === 1 ? '1 error' : count + ' errors')
+  node.title = `${count} launch ${count === 1 ? 'error' : 'errors'}`
+  return node
+}
+
 export function browser(state) {
   const root = el('section', 'browser', el('h2', '', state.preview ? 'Preview runs' : 'Local runs'))
   if (state.setup || (state.errorCode === 'configuration' && !state.rows.length && !state.run)) {
@@ -142,8 +168,15 @@ export function browser(state) {
     const current = row.run_id === state.run?.run_id
     root.append(button('run-row' + (current ? ' selected' : ''), 'select', row.run_id,
       el('div', 'between', el('code', 'ticket', row.ticket.id),
-        el('span', 'row-badges', row.restored ? el('span', 'badge restored-badge', 'Restored') : null, badge(rowStatus(row, state)))),
-      el('strong', '', row.ticket.title), el('span', 'muted', when(row.created_at) + ' · ' + short(row.run_id))))
+        el('span', 'row-badges',
+          projectRowBadge(row),
+          projectLaunchErrorBadge(row),
+          selectorRowBadge(row),
+          row.restored ? el('span', 'badge restored-badge', 'Restored') : null,
+          badge(rowStatus(row, state)))),
+      el('strong', '', row.ticket.title),
+      el('span', 'muted', when(row.created_at) + ' · ' + short(row.run_id)),
+      rowMetaDetails(row)))
   }
   root.append(el('p', 'no-match muted', 'No matching runs'))
   if (state.skipped) root.append(el('p', 'muted', 'Unreadable run records skipped · ' + state.skipped))

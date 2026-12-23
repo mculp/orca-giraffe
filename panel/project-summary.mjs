@@ -128,3 +128,19 @@ export function projectSummaryView(run) {
   rows.forEach((row, index) => root.append(childRow(run, row, { previous: rows[index - 1], mode, errors: errors.get(row.node) })))
   return root
 }
+
+// Compact project badge for the sidebar run list (mirrors bin/giraffe runs hierarchy fields).
+export function projectRowBadge(row) {
+  if (row?.kind !== 'project') return null
+  const mode = projectMode(row)
+  const name = mode === 'prototype' ? 'Prototype' : mode === 'stack' ? 'Stack' : 'Project'
+  const total = Number.isInteger(row.child_count) && row.child_count >= 0 ? row.child_count : null
+  const delivered = Number.isInteger(row.delivered_count) && row.delivered_count >= 0 ? row.delivered_count : 0
+  const label = total !== null ? `${name} · ${delivered}/${total}` : name
+  const node = el('span', 'badge active project-mode', label)
+  const errors = Number.isInteger(row.child_launch_error_count) && row.child_launch_error_count > 0 ? row.child_launch_error_count : 0
+  const tipParts = [total !== null ? `${name} · ${delivered}/${total} delivered` : name]
+  if (errors) tipParts.push(`${errors} launch ${errors === 1 ? 'error' : 'errors'}`)
+  node.title = tipParts.join(' · ')
+  return node
+}
