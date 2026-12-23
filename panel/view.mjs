@@ -3,7 +3,7 @@ import { kinds } from './studio-model.mjs'
 import { canEdit, connection, editView } from './gate.mjs'
 import { breadcrumb, childrenView } from './project-view.mjs'
 import { isParent } from './project-model.mjs'
-import { projectMode, projectRowBadge, projectSummaryView } from './project-summary.mjs'
+import { projectChildCounts, projectLaunchErrorCount, projectMode, projectRowBadge, projectSummaryView } from './project-summary.mjs'
 import { initCard } from './init-view.mjs'
 import { FALLBACK_REASONS, selectorRowBadge, selectorSummaryPill } from './selector-view.mjs'
 
@@ -121,7 +121,7 @@ function rowStatus(row, { preview, run }) {
 }
 
 function rowCostText(row) {
-  if (amount(row?.settled_usd) === null && amount(row?.charged_usd) === null && amount(row?.reserved_usd) === null) return ''
+  if (amount(row?.settled_usd) === null && amount(row?.charged_usd) === null && amount(row?.cost_usd) === null && amount(row?.reserved_usd) === null) return ''
   const { settled, reserved } = costSplit(row)
   const formatUsd = value => value >= 1e-8 && value < 0.01 ? '$' + value.toFixed(8).replace(/0+$/, '') : money(value)
   return reserved > 0 ? `${formatUsd(settled)} (+${formatUsd(reserved)} held)` : formatUsd(settled)
@@ -138,42 +138,70 @@ function rowMetaDetails(row) {
 }
 
 function projectLaunchErrorBadge(row) {
-  const count = row?.kind === 'project' && Number.isInteger(row.child_launch_error_count) && row.child_launch_error_count > 0
-    ? row.child_launch_error_count : 0
+  const count = row?.kind === 'project' ? projectLaunchErrorCount(row) : 0
   if (!count) return null
   const node = el('span', 'badge failed', count === 1 ? '1 error' : count + ' errors')
   node.title = `${count} launch ${count === 1 ? 'error' : 'errors'}`
   return node
 }
 
-function selectedRowView(row, state) {
+const hasCostFields = item =>
+  amount(item?.settled_usd) !== null ||
+  amount(item?.charged_usd) !== null ||
+  amount(item?.cost_usd) !== null ||
+  amount(item?.reserved_usd) !== null
+
+const hasSelectorFields = item =>
+  item?.selector_summary != null ||
+  item?.selector != null ||
+  Array.isArray(item?.nodes)
+
+export function selectedRowView(row, state) {
   const run = state?.run
-  if (!run || row?.run_id !== run.run_id) return row
+  if (!run || !row?.run_id || row.run_id !== run.run_id) return row
+  // Match rowStatus(): only enrich from state.run when both revisions are present and equal.
+  if (row.revision == null || run.revision == null || row.revision !== run.revision) return row
   const next = { ...row }
-  if (next.kind === undefined && run.kind) next.kind = run.kind
+  if (next.kind === undefined && run.kind !== undefined) next.kind = run.kind
   if (next.parent_run_id === undefined && run.parent_run_id) next.parent_run_id = run.parent_run_id
   if (next.kind === 'project') {
-    if (next.project_mode === undefined) {
+    if (projectMode(next) === null) {
       const mode = projectMode(run)
       if (mode) next.project_mode = mode
     }
-    if (!Number.isInteger(next.child_count) && Array.isArray(run.children)) {
-      next.child_count = run.children.length
-      if (!Number.isInteger(next.delivered_count)) {
-        const delivered = new Set((state.rows || []).filter(item => item?.status === 'delivered').map(item => item.run_id))
-        next.delivered_count = run.children.filter(child =>
-          child?.run_state !== 'not_started' && (delivered.has(child?.child_run_id) || child?.run_state === 'delivered')).length
+    const rowHasTotal = Number.isInteger(next.children_total) || Number.isInteger(next.child_count) || Array.isArray(next.children)
+    if (!rowHasTotal && Array.isArray(run.children)) {
+      const { total, delivered } = projectChildCounts(run, state.rows)
+      if (total !== null) next.child_count = total
+      if (!Number.isInteger(next.children_delivered) && !Number.isInteger(next.delivered_count)) {
+        next.delivered_count = delivered
       }
     }
-    if (!Number.isInteger(next.child_launch_error_count) && run.child_launch_errors && typeof run.child_launch_errors === 'object' && !Array.isArray(run.child_launch_errors)) {
-      next.child_launch_error_count = Object.keys(run.child_launch_errors).length
+    const rowHasLaunchErrors =
+      Number.isInteger(next.child_launch_errors_count) ||
+      Number.isInteger(next.child_launch_error_count) ||
+      Array.isArray(next.child_launch_errors) ||
+      (next.child_launch_errors != null && typeof next.child_launch_errors === 'object')
+    if (!rowHasLaunchErrors) {
+      const errCount = projectLaunchErrorCount(run)
+      if (errCount > 0 || (run.child_launch_errors != null && typeof run.child_launch_errors === 'object')) {
+        next.child_launch_error_count = errCount
+      }
     }
   }
-  if (amount(next.settled_usd) === null && amount(run.settled_usd) !== null) next.settled_usd = run.settled_usd
-  if (amount(next.charged_usd) === null && amount(run.charged_usd) !== null) next.charged_usd = run.charged_usd
-  if (amount(next.reserved_usd) === null && amount(run.reserved_usd) !== null) next.reserved_usd = run.reserved_usd
-  if (next.selector === undefined && next.nodes === undefined && Array.isArray(run.nodes)) next.nodes = run.nodes
-  if (next.selector === undefined && run.selector !== undefined) next.selector = run.selector
+  // Copy cost fields as an atomic group so fresh catalog fields are never mixed with snapshot fields.
+  if (!hasCostFields(row) && hasCostFields(run)) {
+    if (amount(run.settled_usd) !== null) next.settled_usd = run.settled_usd
+    if (amount(run.charged_usd) !== null) next.charged_usd = run.charged_usd
+    if (amount(run.cost_usd) !== null) next.cost_usd = run.cost_usd
+    if (amount(run.reserved_usd) !== null) next.reserved_usd = run.reserved_usd
+  }
+  // Only borrow selector fields from state.run when the catalog row carries none of its own.
+  if (!hasSelectorFields(row)) {
+    if (run.selector_summary != null) next.selector_summary = run.selector_summary
+    if (run.selector !== undefined) next.selector = run.selector
+    if (Array.isArray(run.nodes)) next.nodes = run.nodes
+  }
   return next
 }
 
@@ -201,7 +229,7 @@ export function browser(state) {
     root.append(button('run-row' + (current ? ' selected' : ''), 'select', row.run_id,
       el('div', 'between', el('code', 'ticket', row.ticket.id),
         el('span', 'row-badges',
-          projectRowBadge(displayRow),
+          projectRowBadge(displayRow, state.rows),
           projectLaunchErrorBadge(displayRow),
           selectorRowBadge(displayRow),
           row.restored ? el('span', 'badge restored-badge', 'Restored') : null,
@@ -511,7 +539,7 @@ const less = (total, held) => Math.max(0, Math.round(total * 1e8) - Math.round(h
 // charged_usd includes reservations; the engine's end-of-run stats charged_usd does not.
 export function costSplit(run) {
   const reserved = amount(run?.reserved_usd) ?? 0
-  const charged = amount(run?.charged_usd) ?? 0
+  const charged = amount(run?.charged_usd) ?? amount(run?.cost_usd) ?? 0
   const settled = amount(run?.settled_usd) ?? less(charged, reserved)
   return { settled, reserved }
 }

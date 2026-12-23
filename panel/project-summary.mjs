@@ -11,6 +11,33 @@ const LAUNCH_FAILED = /^child launch failed(?::\s*)?/
 const string = value => typeof value === 'string' ? value.trim() : ''
 const scrub = value => string(value).replace(HOME_PATH_RE, '<local path>')
 const isMap = value => value != null && typeof value === 'object' && !Array.isArray(value)
+const nonNegInt = value => typeof value === 'number' && Number.isInteger(value) && value >= 0 ? value : null
+
+export function projectChildCounts(row, catalogRows = null) {
+  const total = nonNegInt(row?.children_total) ?? nonNegInt(row?.child_count) ??
+    (Array.isArray(row?.children) ? row.children.length : null)
+  let delivered = nonNegInt(row?.children_delivered) ?? nonNegInt(row?.delivered_count)
+  if (delivered === null && Array.isArray(row?.children)) {
+    const deliveredIds = new Set(
+      (Array.isArray(catalogRows) ? catalogRows : [])
+        .filter(item => item?.status === 'delivered')
+        .map(item => item.run_id)
+    )
+    delivered = row.children.filter(child =>
+      child?.run_state !== 'not_started' &&
+      (deliveredIds.has(child?.child_run_id) || child?.run_state === 'delivered')
+    ).length
+  }
+  return { total, delivered: delivered ?? 0 }
+}
+
+export function projectLaunchErrorCount(row) {
+  const explicit = nonNegInt(row?.child_launch_errors_count) ?? nonNegInt(row?.child_launch_error_count)
+  if (explicit !== null) return explicit
+  if (Array.isArray(row?.child_launch_errors)) return row.child_launch_errors.length
+  if (isMap(row?.child_launch_errors)) return Object.keys(row.child_launch_errors).length
+  return 0
+}
 
 export function projectMode(run) {
   if (run?.kind === 'milestone') return null
@@ -129,16 +156,16 @@ export function projectSummaryView(run) {
   return root
 }
 
-// Compact project badge for the sidebar run list (mirrors bin/giraffe runs hierarchy fields).
-export function projectRowBadge(row) {
+// Compact project badge for the sidebar run list (accepts enriched Observer::Catalog
+// fields, bin/giraffe runs hierarchy fields, and full project snapshots).
+export function projectRowBadge(row, catalogRows = null) {
   if (row?.kind !== 'project') return null
   const mode = projectMode(row)
   const name = mode === 'prototype' ? 'Prototype' : mode === 'stack' ? 'Stack' : 'Project'
-  const total = Number.isInteger(row.child_count) && row.child_count >= 0 ? row.child_count : null
-  const delivered = Number.isInteger(row.delivered_count) && row.delivered_count >= 0 ? row.delivered_count : 0
+  const { total, delivered } = projectChildCounts(row, catalogRows)
   const label = total !== null ? `${name} · ${delivered}/${total}` : name
   const node = el('span', 'badge active project-mode', label)
-  const errors = Number.isInteger(row.child_launch_error_count) && row.child_launch_error_count > 0 ? row.child_launch_error_count : 0
+  const errors = projectLaunchErrorCount(row)
   const tipParts = [total !== null ? `${name} · ${delivered}/${total} delivered` : name]
   if (errors) tipParts.push(`${errors} launch ${errors === 1 ? 'error' : 'errors'}`)
   node.title = tipParts.join(' · ')

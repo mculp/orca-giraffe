@@ -685,6 +685,73 @@ check = <<~'HTML'
       await closeReader()
       fits()
 
+      // Enriched browse rows render Stack, Prototype with launch errors, child row,
+      // selector pills, and held -> settled cost transition without overflow or clipping.
+      const browseStackId = 'bbbbbbbb-0000-4000-8000-000000000001'
+      const browseProtoId = 'bbbbbbbb-0000-4000-8000-000000000002'
+      const browseChildId = 'bbbbbbbb-0000-4000-8000-000000000003'
+      const browseFbId = 'bbbbbbbb-0000-4000-8000-000000000004'
+      let browseRev = 3
+      const browseSnapshot = { ...run, run_id: browseStackId, revision: 3, status: 'running', kind: 'project',
+        project_mode: 'stack', charged_usd: 2.0, settled_usd: 0.0, reserved_usd: 2.0,
+        child_launch_errors: { 'DEMO-1': 'stale error' }, children: [{ node: 'DEMO-1', child_run_id: browseChildId, run_state: 'running' }] }
+      window.orca.plugin.request = async (name, payload) => {
+        if (name !== 'runs.observe') return { setup: true }
+        const browseRows = [
+          { run_id: browseStackId, created_at: '2026-12-22T18:10:00Z', status: browseRev === 4 ? 'delivered' : 'running',
+            revision: browseRev, kind: 'project', workflow: { project_mode: 'stack' },
+            children_total: 5, children_delivered: browseRev === 4 ? 5 : 2,
+            ...(browseRev === 4 ? { settled_usd: 2.0, reserved_usd: 0 } : { settled_usd: 0, reserved_usd: 2.0 }),
+            ticket: { id: 'STK-1', title: 'Checkout stack rollup' } },
+          { run_id: browseProtoId, created_at: '2026-12-22T18:09:00Z', status: 'running',
+            revision: 2, kind: 'project', project_mode: 'prototype',
+            children_total: 1, children_delivered: 0, child_launch_errors_count: 2,
+            cost_usd: 4.0, reserved_usd: 1.0,
+            ticket: { id: 'PRO-1', title: 'Prototype with errors' } },
+          { run_id: browseChildId, created_at: '2026-12-22T18:08:00Z', status: 'delivered',
+            revision: 5, parent_run_id: browseStackId, settled_usd: 0.75, reserved_usd: 0,
+            selector_summary: { role: 'selector', tool: 'auspecs', selected_count: 16, total_count: 481, fallback: false, ran_count: 16 },
+            ticket: { id: 'ISS-1', title: 'Narrowed child ticket' } },
+          { run_id: browseFbId, created_at: '2026-12-22T18:07:00Z', status: 'paused',
+            revision: 6, selector_summary: { role: 'selector', tool: 'auspecs', fallback: true, reason: 'planner_unavailable: missing', ran_count: 481 },
+            ticket: { id: 'ISS-2', title: 'Fallback selector ticket' } }
+        ]
+        return { runs: browseRows, project, run: payload.id ? browseSnapshot : null }
+      }
+      click('#browse')
+      await tick()
+      click('[data-value="' + browseStackId + '"]')
+      await tick()
+      click('#browse')
+      await tick()
+      const browseCheckText = () => [...document.querySelectorAll('.run-row')].map(n => n.textContent)
+      const beforeSettle = browseCheckText()
+      assert(beforeSettle[0].includes('Stack · 2/5') && beforeSettle[0].includes('$0.00 (+$2.00 held)'), 'browse stack shows held cost at rev 3')
+      assert(beforeSettle[1].includes('Prototype · 0/1') && beforeSettle[1].includes('2 errors') && beforeSettle[1].includes('$3.00 (+$1.00 held)'), 'browse prototype shows launch errors and cost split')
+      assert(beforeSettle[2].includes('child of bbbbbbbb') && beforeSettle[2].includes('sel:16/481') && beforeSettle[2].includes('$0.75'), 'browse child shows parent and sel:16/481')
+      assert(beforeSettle[3].includes('sel:fallback(planner_unavailable)'), 'browse fallback row shows sel:fallback pill')
+      fits()
+      const offScreenRows = []
+      const browseWalker = document.createTreeWalker(document.querySelector('.browser'), NodeFilter.SHOW_TEXT)
+      while (browseWalker.nextNode()) {
+        const txt = browseWalker.currentNode.textContent.trim()
+        if (!txt) continue
+        const range = document.createRange()
+        range.selectNodeContents(browseWalker.currentNode)
+        const box = range.getBoundingClientRect()
+        if (box.width > 0 && (box.right > document.documentElement.clientWidth + 0.5 || box.left < -0.5)) {
+          offScreenRows.push({ txt, left: Math.round(box.left), right: Math.round(box.right) })
+        }
+      }
+      assert(offScreenRows.length === 0, 'browse rows off-screen text: ' + JSON.stringify(offScreenRows))
+      browseRev = 4
+      click('#refresh')
+      await tick()
+      const afterSettle = browseCheckText()
+      assert(afterSettle[0].includes('Stack · 5/5') && afterSettle[0].includes('$2.00') && !afterSettle[0].includes('held'),
+        'browse refresh to rev 4 settles held cost without staying frozen: ' + afterSettle[0])
+      fits()
+
       // Monorepo subdirectory init-card surfaces both monorepo_root and repo_subdir without overflow.
       window.orca.plugin.request = async (name) => {
         if (name === 'runs.init_preview') {
