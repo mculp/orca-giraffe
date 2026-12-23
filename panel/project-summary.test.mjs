@@ -138,5 +138,42 @@ test('projectRowBadge formats Stack, Prototype, generic Project, and skips non-p
 
     const bareBadge = projectRowBadge({ kind: 'project' })
     assert.equal(textOf(bareBadge), 'Project')
+
+    const catalogStack = projectRowBadge({
+      kind: 'project',
+      workflow: { project_mode: 'stack' },
+      children_total: 4,
+      children_delivered: 2,
+      child_launch_errors_count: 3
+    })
+    assert.equal(textOf(catalogStack), 'Stack · 2/4')
+    assert.match(catalogStack.title, /3 launch errors/)
+
+    const arrayChildren = projectRowBadge(
+      {
+        kind: 'project',
+        project_mode: 'stack',
+        children: [
+          { node: 'A-1', child_run_id: 'r-1', run_state: 'running' },
+          { node: 'A-2', child_run_id: 'r-2', run_state: 'delivered' },
+          { node: 'A-3', child_run_id: null, run_state: 'not_started' }
+        ],
+        child_launch_errors: ['failed to start A-3']
+      },
+      [{ run_id: 'r-1', status: 'delivered' }]
+    )
+    assert.equal(textOf(arrayChildren), 'Stack · 2/3')
+    assert.match(arrayChildren.title, /1 launch error/)
+    assert.doesNotMatch(arrayChildren.title, /errors/)
+
+    const mapErrors = projectRowBadge({
+      kind: 'project',
+      project_mode: 'prototype',
+      children_total: 1,
+      children_delivered: 0,
+      child_launch_errors: { project: 'err1', extra: 'err2' }
+    })
+    assert.equal(textOf(mapErrors), 'Prototype · 0/1')
+    assert.match(mapErrors.title, /2 launch errors/)
   })
 })

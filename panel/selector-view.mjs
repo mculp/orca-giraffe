@@ -353,10 +353,52 @@ export function selectorSummaryPill(run) {
   return row
 }
 
-// Compact selector pill for the sidebar run list (accepts both bin/giraffe runs summary
-// shape `{ test_count, fallback, reason_code }` and full run snapshots).
+const nonNegInt = value => typeof value === 'number' && Number.isInteger(value) && value >= 0 ? value : null
+
+function selectorSummaryBadge(summary) {
+  if (!isPlain(summary)) return null
+  const ranCount = nonNegInt(summary.ran_count)
+  const ranEmpty = ranCount === 0
+  if (summary.fallback === true) {
+    const parsed = parseFallbackReason(summary.reason, summary.reason_code)
+    const label = parsed.code ? `sel:fallback(${parsed.code})` : 'sel:fallback'
+    const node = el('span', 'badge ' + (ranEmpty ? 'failed' : 'paused'), label)
+    const tipParts = [parsed.code ? `${parsed.code}: ${parsed.explanation}` : parsed.explanation]
+    if (parsed.detail) tipParts.push(parsed.detail)
+    if (ranEmpty) tipParts.push('no tests ran')
+    else if (ranCount !== null) tipParts.push(`ran ${ranCount}`)
+    node.title = tipParts.join(' · ')
+    return node
+  }
+  const selected = nonNegInt(summary.selected_count)
+  const total = nonNegInt(summary.total_count)
+  if (selected === null && total === null) return null
+  const truncated = summary.truncated === true
+  let label
+  let tip
+  if (selected !== null && total !== null) {
+    label = `sel:${selected}/${total}`
+    tip = `Selector narrowed to ${selected} of ${total} tests` + (truncated ? ' (truncated)' : '')
+  } else {
+    const count = selected ?? total
+    const suffix = truncated ? '+' : ''
+    label = `sel:${count}${suffix}`
+    tip = `Selector narrowed to ${count}${suffix} ${count === 1 && !truncated ? 'test' : 'tests'}` + (truncated ? ' (truncated)' : '')
+  }
+  if (ranEmpty) tip += ' · no tests ran'
+  else if (ranCount !== null) tip += ` · ran ${ranCount}`
+  const node = el('span', 'badge ' + (ranEmpty ? 'failed' : 'current'), label)
+  node.title = tip
+  return node
+}
+
+// Compact selector pill for the sidebar run list (accepts Observer::Catalog
+// selector_summary hashes, bin/giraffe runs summary shape `{ test_count, fallback,
+// reason_code }`, and full run snapshots).
 export function selectorRowBadge(row) {
   if (!isPlain(row)) return null
+  const fromSummary = selectorSummaryBadge(row.selector_summary)
+  if (fromSummary) return fromSummary
   const compact = row.selector
   if (isPlain(compact) && typeof compact.fallback === 'boolean' && Number.isInteger(compact.test_count) && compact.test_count >= 0) {
     if (compact.fallback) {

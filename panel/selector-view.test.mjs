@@ -7,6 +7,7 @@ import {
   extractSelectorPayload,
   parseFallbackReason,
   renderSelectorArtifact,
+  selectorRowBadge,
   selectorSummaryPill
 } from './selector-view.mjs'
 import { readable } from './artifact.mjs'
@@ -525,5 +526,86 @@ test('truncated selector edge cases handle boolean, numeric, smaller-than-visibl
     })
     assert.ok(!walk(xssView).some(n => n.tag === 'img'))
     assert.match(textOf(xssView), /Selector · 3 tests/)
+  })
+})
+
+test('selectorRowBadge renders compact Observer::Catalog selector_summary shapes and prefers them over snapshots', async () => {
+  await withFakeDom(({ textOf }) => {
+    const narrowed = selectorRowBadge({
+      selector_summary: {
+        role: 'selector',
+        tool: 'auspecs',
+        selected_count: 16,
+        total_count: 481,
+        truncated: false,
+        fallback: false,
+        reason: 'selected 16 from 481',
+        ran_count: 16
+      },
+      // Should be ignored when selector_summary is present
+      selector: { test_count: 99, fallback: false }
+    })
+    assert.equal(narrowed.className, 'badge current')
+    assert.equal(textOf(narrowed), 'sel:16/481')
+    assert.match(narrowed.title, /16 of 481 tests · ran 16/)
+
+    const truncated = selectorRowBadge({
+      selector_summary: { selected_count: 24, total_count: 481, truncated: true, fallback: false }
+    })
+    assert.equal(textOf(truncated), 'sel:24/481')
+    assert.match(truncated.title, /truncated/)
+
+    const selectedOnly = selectorRowBadge({
+      selector_summary: { selected_count: 8, truncated: true, fallback: false }
+    })
+    assert.equal(textOf(selectedOnly), 'sel:8+')
+
+    const zeroRan = selectorRowBadge({
+      selector_summary: { selected_count: 16, total_count: 481, fallback: false, ran_count: 0 }
+    })
+    assert.equal(zeroRan.className, 'badge failed')
+    assert.equal(textOf(zeroRan), 'sel:16/481')
+    assert.match(zeroRan.title, /no tests ran/)
+
+    const fbCode = selectorRowBadge({
+      selector_summary: {
+        role: 'selector',
+        tool: 'auspecs',
+        selected_count: 0,
+        total_count: 481,
+        fallback: true,
+        reason: 'plan_full: config changed',
+        ran_count: 481
+      }
+    })
+    assert.equal(fbCode.className, 'badge paused')
+    assert.equal(textOf(fbCode), 'sel:fallback(plan_full)')
+    assert.match(fbCode.title, /plan_full:/)
+    assert.match(fbCode.title, /ran 481/)
+
+    const fbBare = selectorRowBadge({ selector_summary: { fallback: true } })
+    assert.equal(textOf(fbBare), 'sel:fallback')
+
+    const fbZeroRan = selectorRowBadge({
+      selector_summary: { fallback: true, reason: 'selection_empty', ran_count: 0 }
+    })
+    assert.equal(fbZeroRan.className, 'badge failed')
+    assert.equal(textOf(fbZeroRan), 'sel:fallback(selection_empty)')
+    assert.match(fbZeroRan.title, /no tests ran/)
+
+    // Empty/malformed summary falls through cleanly to legacy compact selector
+    const fallbackLegacy = selectorRowBadge({
+      selector_summary: {},
+      selector: { test_count: 5, fallback: false }
+    })
+    assert.equal(textOf(fallbackLegacy), '5 tests')
+
+    // XSS payload in reason stays plain text inside badge title / text
+    const xss = selectorRowBadge({
+      selector_summary: { fallback: true, reason: '<img src=x>: /Users/example/secret' }
+    })
+    assert.equal(xss.tag, 'span')
+    assert.ok(!xss.title.includes('/Users/example'))
+    assert.ok(xss.title.includes('<local path>'))
   })
 })

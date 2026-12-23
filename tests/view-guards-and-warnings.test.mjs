@@ -356,3 +356,169 @@ test('browser enriches the selected lean catalog row from state.run without alte
     globalThis.document = prev
   }
 })
+
+function renderBrowser(state) {
+  const prev = globalThis.document
+  const make = tag => ({
+    tag: String(tag).toLowerCase(), className: '', dataset: {}, style: {}, attributes: {}, children: [], title: '',
+    get childNodes() { return this.children },
+    append(...items) { for (const i of items) if (i != null && i !== false) this.children.push(typeof i === 'object' ? i : { text: String(i) }) },
+    setAttribute(k, v) { this.attributes[k] = String(v) },
+    querySelector(sel) { return walk(this).find(n => sel.startsWith('.') && n.className.split(/\s+/).includes(sel.slice(1))) || null }
+  })
+  const walk = (n, acc = []) => { if (n && n.text === undefined) { acc.push(n); (n.children || []).forEach(c => walk(c, acc)) } return acc }
+  const textOf = n => n.text ?? n.children.map(textOf).join('')
+  globalThis.document = { createElement: make, createElementNS: (_n, t) => make(t) }
+  try {
+    const list = browser({ preview: false, setup: false, ...state })
+    const rows = walk(list).filter(n => n.className.split(/\s+/).includes('run-row'))
+    return { rows, texts: rows.map(textOf) }
+  } finally {
+    globalThis.document = prev
+  }
+}
+
+test('browse mode clears stale held cost when catalog revision advances past state.run (PR #18 regression)', () => {
+  const runId = 'aaaaaaaa-0000-4000-8000-000000000001'
+  const staleSnapshot = {
+    ...samples[0],
+    run_id: runId,
+    revision: 3,
+    status: 'running',
+    kind: 'project',
+    project_mode: 'stack',
+    charged_usd: 2.0,
+    settled_usd: 0.0,
+    reserved_usd: 2.0,
+    child_launch_errors: { 'DEMO-1': 'stale error' },
+    children: [{ node: 'DEMO-1', child_run_id: 'c1', run_state: 'running' }],
+    selector_summary: { selected_count: 3, total_count: 50, fallback: false }
+  }
+
+  // Case 1: lean catalog row advances from rev 3 -> rev 4 with no cost/project/selector fields
+  const leanRev4 = renderBrowser({
+    rows: [{ run_id: runId, created_at: '2026-12-22T18:05:00Z', status: 'running', revision: 4, kind: 'project', ticket: { id: 'PRJ-1', title: 'Settling run' } }],
+    run: staleSnapshot
+  })
+  assert.doesNotMatch(leanRev4.texts[0], /held|\$2\.00/, 'stale $2.00 held must not stay frozen at rev 4')
+  assert.doesNotMatch(leanRev4.texts[0], /1 error|sel:3\/50|Stack ·/, 'stale project/selector overlays must not leak onto rev 4')
+
+  // Case 2: enriched catalog row advances from rev 3 -> rev 4 with settled cost and zero held
+  const enrichedRev4 = renderBrowser({
+    rows: [{
+      run_id: runId,
+      created_at: '2026-12-22T18:05:00Z',
+      status: 'delivered',
+      revision: 4,
+      settled_usd: 2.0,
+      reserved_usd: 0,
+      ticket: { id: 'PRJ-1', title: 'Settling run' }
+    }],
+    run: staleSnapshot
+  })
+  assert.match(enrichedRev4.texts[0], /\$2\.00/)
+  assert.doesNotMatch(enrichedRev4.texts[0], /held/)
+
+  // Case 3: null/undefined revision mismatch never overlays stale snapshot data
+  for (const [rowRev, snapRev] of [[undefined, 3], [3, undefined], [null, 3], [3, null], [undefined, undefined], [null, null]]) {
+    const out = renderBrowser({
+      rows: [{ run_id: runId, created_at: '2026-12-22T18:05:00Z', status: 'running', revision: rowRev, ticket: { id: 'PRJ-1', title: 'Missing rev' } }],
+      run: { ...staleSnapshot, revision: snapRev }
+    })
+    assert.doesNotMatch(out.texts[0], /held|\$2\.00|sel:3\/50/, `rowRev=${rowRev} snapRev=${snapRev}`)
+  }
+
+  // Case 4: matching revisions still prefer the catalog row's own enriched fields without mixing
+  const sameRevPrecedence = renderBrowser({
+    rows: [{
+      run_id: runId,
+      created_at: '2026-12-22T18:05:00Z',
+      status: 'running',
+      revision: 3,
+      kind: 'project',
+      project_mode: 'prototype',
+      children_total: 4,
+      children_delivered: 4,
+      child_launch_errors_count: 0,
+      settled_usd: 2.0,
+      reserved_usd: 0,
+      selector_summary: { selected_count: 16, total_count: 481, fallback: false },
+      ticket: { id: 'PRJ-1', title: 'Fresh catalog wins' }
+    }],
+    run: staleSnapshot
+  })
+  assert.match(sameRevPrecedence.texts[0], /Prototype · 4\/4/)
+  assert.doesNotMatch(sameRevPrecedence.texts[0], /Stack|1 error|held|sel:3\/50/)
+  assert.match(sameRevPrecedence.texts[0], /\$2\.00/)
+  assert.match(sameRevPrecedence.texts[0], /sel:16\/481/)
+})
+
+test('unselected browse rows render enriched Observer::Catalog metadata with no state.run', () => {
+  const stackId = 'bbbbbbbb-0000-4000-8000-000000000001'
+  const protoId = 'bbbbbbbb-0000-4000-8000-000000000002'
+  const childId = 'bbbbbbbb-0000-4000-8000-000000000003'
+  const fbId = 'bbbbbbbb-0000-4000-8000-000000000004'
+
+  const { texts } = renderBrowser({
+    run: null,
+    rows: [
+      {
+        run_id: stackId,
+        created_at: '2026-12-22T18:10:00Z',
+        status: 'running',
+        kind: 'project',
+        workflow: { project_mode: 'stack' },
+        children_total: 5,
+        children_delivered: 2,
+        child_launch_errors_count: 1,
+        settled_usd: 3.5,
+        reserved_usd: 1.25,
+        ticket: { id: 'STK-1', title: 'Stack rollup' }
+      },
+      {
+        run_id: protoId,
+        created_at: '2026-12-22T18:09:00Z',
+        status: 'running',
+        kind: 'project',
+        project_mode: 'prototype',
+        children: [{ node: 'project', child_run_id: childId, run_state: 'running' }],
+        child_launch_errors: ['sandbox denied'],
+        cost_usd: 4.0,
+        reserved_usd: 1.0,
+        ticket: { id: 'PRO-1', title: 'Prototype rollup' }
+      },
+      {
+        run_id: childId,
+        created_at: '2026-12-22T18:08:00Z',
+        status: 'delivered',
+        parent_run_id: stackId,
+        settled_usd: 0.75,
+        reserved_usd: 0,
+        selector_summary: { role: 'selector', tool: 'auspecs', selected_count: 16, total_count: 481, fallback: false, ran_count: 16 },
+        ticket: { id: 'ISS-1', title: 'Child with selector' }
+      },
+      {
+        run_id: fbId,
+        created_at: '2026-12-22T18:07:00Z',
+        status: 'paused',
+        selector_summary: { role: 'selector', tool: 'auspecs', fallback: true, reason: 'plan_full: config changed', ran_count: 481 },
+        ticket: { id: 'ISS-2', title: 'Fallback selector row' }
+      }
+    ]
+  })
+
+  assert.match(texts[0], /Stack · 2\/5/)
+  assert.match(texts[0], /1 error/)
+  assert.match(texts[0], /\$3\.50 \(\+\$1\.25 held\)/)
+
+  assert.match(texts[1], /Prototype · 1\/1/)
+  assert.match(texts[1], /1 error/)
+  assert.match(texts[1], /\$3\.00 \(\+\$1\.00 held\)/)
+
+  assert.match(texts[2], /child of bbbbbbbb/)
+  assert.match(texts[2], /\$0\.75/)
+  assert.doesNotMatch(texts[2], /held/)
+  assert.match(texts[2], /sel:16\/481/)
+
+  assert.match(texts[3], /sel:fallback\(plan_full\)/)
+})
