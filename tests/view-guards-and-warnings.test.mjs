@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { inspect } from '../panel/view.mjs'
+import { browser, inspect } from '../panel/view.mjs'
 import { samples } from '../panel/sample.mjs'
 
 function render(run) {
@@ -223,4 +223,136 @@ test('Run Inspector shows Auspecs selector summary pill and fallback hint withou
   }, 'Workflow')
   assert.match(withFallback.text, /Fallback · full suite/)
   assert.match(withFallback.text, /audit_invalid/)
+})
+
+test('browser run list renders project, parent, settled/held cost, selector, and legacy rows safely', () => {
+  const prev = globalThis.document
+  const make = tag => ({
+    tag: String(tag).toLowerCase(), className: '', dataset: {}, style: {}, attributes: {}, children: [], title: '',
+    get childNodes() { return this.children },
+    append(...items) { for (const i of items) if (i != null && i !== false) this.children.push(typeof i === 'object' ? i : { text: String(i) }) },
+    setAttribute(k, v) { this.attributes[k] = String(v) },
+    querySelector(sel) { return walk(this).find(n => sel.startsWith('.') && n.className.split(/\s+/).includes(sel.slice(1))) || null }
+  })
+  const walk = (n, acc = []) => { if (n && n.text === undefined) { acc.push(n); (n.children || []).forEach(c => walk(c, acc)) } return acc }
+  const textOf = n => n.text ?? n.children.map(textOf).join('')
+  globalThis.document = { createElement: make, createElementNS: (_n, t) => make(t) }
+  try {
+    const list = browser({
+      preview: false,
+      setup: false,
+      rows: [
+        {
+          run_id: '11111111-0000-4000-8000-000000000001',
+          created_at: '2026-12-22T18:05:00Z',
+          status: 'running',
+          kind: 'project',
+          project_mode: 'stack',
+          child_count: 2,
+          delivered_count: 2,
+          child_launch_error_count: 2,
+          charged_usd: 9.84,
+          reserved_usd: 2,
+          ticket: { id: 'PROJ-1', title: 'Checkout stack' }
+        },
+        {
+          run_id: '22222222-0000-4000-8000-000000000002',
+          created_at: '2026-12-22T18:04:00Z',
+          status: 'running',
+          parent_run_id: '11111111-0000-4000-8000-000000000001',
+          settled_usd: 0.0045,
+          reserved_usd: 0,
+          selector: { test_count: 13, fallback: false },
+          ticket: { id: 'DEMO-1', title: 'Narrowed child' }
+        },
+        {
+          run_id: '33333333-0000-4000-8000-000000000003',
+          created_at: '2026-12-22T18:03:00Z',
+          status: 'paused',
+          selector: { test_count: 0, fallback: true, reason_code: 'audit_invalid' },
+          ticket: { id: 'DEMO-2', title: 'Fallback run' }
+        },
+        {
+          run_id: '44444444-0000-4000-8000-000000000004',
+          created_at: '2026-12-22T18:02:00Z',
+          status: 'delivered',
+          ticket: { id: 'LEG-1', title: 'Legacy run' }
+        }
+      ]
+    })
+    const rows = walk(list).filter(n => n.className.split(/\s+/).includes('run-row'))
+    assert.equal(rows.length, 4)
+
+    assert.match(textOf(rows[0]), /Stack · 2\/2/)
+    assert.match(textOf(rows[0]), /2 errors/)
+    assert.match(textOf(rows[0]), /\$7\.84 \(\+\$2\.00 held\)/)
+    assert.doesNotMatch(textOf(rows[0]), /\$9\.84/)
+
+    assert.match(textOf(rows[1]), /13 tests/)
+    assert.match(textOf(rows[1]), /child of 11111111/)
+    assert.match(textOf(rows[1]), /\$0\.0045/)
+
+    assert.match(textOf(rows[2]), /fallback/)
+    assert.doesNotMatch(textOf(rows[2]), /child of|\$/)
+
+    assert.equal(rows[3].children.length, 3, 'legacy rows keep their exact 3-row DOM shape')
+    assert.doesNotMatch(textOf(rows[3]), /Stack|Prototype|child of|tests|fallback|\$/)
+  } finally {
+    globalThis.document = prev
+  }
+})
+
+test('browser enriches the selected lean catalog row from state.run without altering rowStatus', () => {
+  const prev = globalThis.document
+  const make = tag => ({
+    tag: String(tag).toLowerCase(), className: '', dataset: {}, style: {}, attributes: {}, children: [], title: '',
+    get childNodes() { return this.children },
+    append(...items) { for (const i of items) if (i != null && i !== false) this.children.push(typeof i === 'object' ? i : { text: String(i) }) },
+    setAttribute(k, v) { this.attributes[k] = String(v) },
+    querySelector(sel) { return walk(this).find(n => sel.startsWith('.') && n.className.split(/\s+/).includes(sel.slice(1))) || null }
+  })
+  const walk = (n, acc = []) => { if (n && n.text === undefined) { acc.push(n); (n.children || []).forEach(c => walk(c, acc)) } return acc }
+  const textOf = n => n.text ?? n.children.map(textOf).join('')
+  globalThis.document = { createElement: make, createElementNS: (_n, t) => make(t) }
+  try {
+    const parentId = '11111111-0000-4000-8000-000000000001'
+    const child1 = '11111111-0000-4000-8000-000000000002'
+    const child2 = '11111111-0000-4000-8000-000000000003'
+    const list = browser({
+      preview: false,
+      setup: false,
+      rows: [
+        { run_id: parentId, created_at: '2026-12-22T18:05:00Z', status: 'draft_pr', revision: 3, kind: 'project', ticket: { id: 'PROJ-1', title: 'Lean catalog stack' } },
+        { run_id: child1, created_at: '2026-12-22T18:04:00Z', status: 'delivered', parent_run_id: parentId, ticket: { id: 'DEMO-1', title: 'Delivered child' } }
+      ],
+      run: {
+        ...samples[0],
+        run_id: parentId,
+        revision: 3,
+        status: 'running',
+        kind: 'project',
+        project_mode: 'stack',
+        charged_usd: 9.84,
+        reserved_usd: 2,
+        settled_usd: 7.84,
+        child_launch_errors: { 'DEMO-2': 'launch failed' },
+        children: [
+          { node: 'DEMO-1', child_run_id: child1, run_state: 'running' },
+          { node: 'DEMO-2', child_run_id: child2, run_state: 'not_started' }
+        ],
+        nodes: [
+          { id: 'SELECT', kind: 'tool', selector: { tests: Array.from({ length: 13 }, (_, i) => ({ path: `test/t_${i}.rb` })), fallback: false, reason: 'narrowed' }, artifacts: [], attempts: [] }
+        ]
+      }
+    })
+    const rows = walk(list).filter(n => n.className.split(/\s+/).includes('run-row'))
+    assert.match(textOf(rows[0]), /Stack · 1\/2/)
+    assert.match(textOf(rows[0]), /1 error/)
+    assert.match(textOf(rows[0]), /13 tests/)
+    assert.match(textOf(rows[0]), /\$7\.84 \(\+\$2\.00 held\)/)
+    assert.match(textOf(rows[0]), /Unconfirmed/, 'rowStatus stays anchored to the catalog row')
+    assert.match(textOf(rows[1]), /child of 11111111/)
+  } finally {
+    globalThis.document = prev
+  }
 })

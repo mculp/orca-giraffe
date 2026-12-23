@@ -352,3 +352,37 @@ export function selectorSummaryPill(run) {
   if (tip) row.title = tip
   return row
 }
+
+// Compact selector pill for the sidebar run list (accepts both bin/giraffe runs summary
+// shape `{ test_count, fallback, reason_code }` and full run snapshots).
+export function selectorRowBadge(row) {
+  if (!isPlain(row)) return null
+  const compact = row.selector
+  if (isPlain(compact) && typeof compact.fallback === 'boolean' && Number.isInteger(compact.test_count) && compact.test_count >= 0) {
+    if (compact.fallback) {
+      const parsed = parseFallbackReason('', compact.reason_code)
+      const node = el('span', 'badge paused', 'fallback')
+      node.title = parsed.code ? `${parsed.code}: ${parsed.explanation}` : parsed.explanation
+      return node
+    }
+    const count = compact.test_count
+    const text = count + (count === 1 ? ' test' : ' tests')
+    const node = el('span', 'badge current', text)
+    node.title = 'Selector narrowed to ' + text
+    return node
+  }
+  const info = extractRunSelector(row)
+  if (!info) return null
+  if (info.kind === 'fallback') {
+    const node = el('span', 'badge paused', 'fallback')
+    node.title = info.code ? `${info.code}: ${info.explanation}` : info.explanation
+    return node
+  }
+  const count = info.totalCount ?? info.tests.length
+  const hasUnknownExtra = info.truncated && count === info.tests.length
+  const display = hasUnknownExtra ? count + '+' : String(count)
+  const text = display + (count === 1 && !hasUnknownExtra ? ' test' : ' tests')
+  const node = el('span', 'badge current', text)
+  node.title = selectorBadgeText(info)
+  return node
+}

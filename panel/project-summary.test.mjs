@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { launchErrors, projectMode, projectSummaryView } from './project-summary.mjs'
+import { launchErrors, projectMode, projectRowBadge, projectSummaryView } from './project-summary.mjs'
 import { inspect } from './view.mjs'
 import { samples } from './sample.mjs'
 
@@ -122,4 +122,21 @@ test('pending stack tickets follow launch order, blockers first', () => {
     row('DEMO-2', { waiting_on: 'DEMO-3 (requires merged)' }),
     row('DEMO-4', { waiting_on: 'waiting to start' })] }))
   assert.deepEqual(rows.map(r => r.slice(0, 6)), ['DEMO-3', 'DEMO-2', 'DEMO-1', 'DEMO-4'])
+})
+
+test('projectRowBadge formats Stack, Prototype, generic Project, and skips non-projects', () => {
+  withDom(() => {
+    assert.equal(projectRowBadge({ kind: 'issue' }), null)
+    assert.equal(projectRowBadge({}), null)
+
+    const stackBadge = projectRowBadge({ kind: 'project', project_mode: 'stack', child_count: 2, delivered_count: 1, child_launch_error_count: 1 })
+    assert.equal(textOf(stackBadge), 'Stack · 1/2')
+    assert.match(stackBadge.title, /1 launch error/)
+
+    const protoBadge = projectRowBadge({ kind: 'project', project_mode: 'prototype', child_count: 1, delivered_count: 1 })
+    assert.equal(textOf(protoBadge), 'Prototype · 1/1')
+
+    const bareBadge = projectRowBadge({ kind: 'project' })
+    assert.equal(textOf(bareBadge), 'Project')
+  })
 })
