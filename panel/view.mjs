@@ -3,7 +3,7 @@ import { kinds } from './studio-model.mjs'
 import { canEdit, connection, editView } from './gate.mjs'
 import { breadcrumb, childrenView } from './project-view.mjs'
 import { isParent } from './project-model.mjs'
-import { projectRowBadge, projectSummaryView } from './project-summary.mjs'
+import { projectMode, projectRowBadge, projectSummaryView } from './project-summary.mjs'
 import { initCard } from './init-view.mjs'
 import { FALLBACK_REASONS, selectorRowBadge, selectorSummaryPill } from './selector-view.mjs'
 
@@ -146,6 +146,37 @@ function projectLaunchErrorBadge(row) {
   return node
 }
 
+function selectedRowView(row, state) {
+  const run = state?.run
+  if (!run || row?.run_id !== run.run_id) return row
+  const next = { ...row }
+  if (next.kind === undefined && run.kind) next.kind = run.kind
+  if (next.parent_run_id === undefined && run.parent_run_id) next.parent_run_id = run.parent_run_id
+  if (next.kind === 'project') {
+    if (next.project_mode === undefined) {
+      const mode = projectMode(run)
+      if (mode) next.project_mode = mode
+    }
+    if (!Number.isInteger(next.child_count) && Array.isArray(run.children)) {
+      next.child_count = run.children.length
+      if (!Number.isInteger(next.delivered_count)) {
+        const delivered = new Set((state.rows || []).filter(item => item?.status === 'delivered').map(item => item.run_id))
+        next.delivered_count = run.children.filter(child =>
+          child?.run_state !== 'not_started' && (delivered.has(child?.child_run_id) || child?.run_state === 'delivered')).length
+      }
+    }
+    if (!Number.isInteger(next.child_launch_error_count) && run.child_launch_errors && typeof run.child_launch_errors === 'object' && !Array.isArray(run.child_launch_errors)) {
+      next.child_launch_error_count = Object.keys(run.child_launch_errors).length
+    }
+  }
+  if (amount(next.settled_usd) === null && amount(run.settled_usd) !== null) next.settled_usd = run.settled_usd
+  if (amount(next.charged_usd) === null && amount(run.charged_usd) !== null) next.charged_usd = run.charged_usd
+  if (amount(next.reserved_usd) === null && amount(run.reserved_usd) !== null) next.reserved_usd = run.reserved_usd
+  if (next.selector === undefined && next.nodes === undefined && Array.isArray(run.nodes)) next.nodes = run.nodes
+  if (next.selector === undefined && run.selector !== undefined) next.selector = run.selector
+  return next
+}
+
 export function browser(state) {
   const root = el('section', 'browser', el('h2', '', state.preview ? 'Preview runs' : 'Local runs'))
   if (state.setup || (state.errorCode === 'configuration' && !state.rows.length && !state.run)) {
@@ -166,17 +197,18 @@ export function browser(state) {
   }
   for (const row of state.rows) {
     const current = row.run_id === state.run?.run_id
+    const displayRow = selectedRowView(row, state)
     root.append(button('run-row' + (current ? ' selected' : ''), 'select', row.run_id,
       el('div', 'between', el('code', 'ticket', row.ticket.id),
         el('span', 'row-badges',
-          projectRowBadge(row),
-          projectLaunchErrorBadge(row),
-          selectorRowBadge(row),
+          projectRowBadge(displayRow),
+          projectLaunchErrorBadge(displayRow),
+          selectorRowBadge(displayRow),
           row.restored ? el('span', 'badge restored-badge', 'Restored') : null,
           badge(rowStatus(row, state)))),
       el('strong', '', row.ticket.title),
       el('span', 'muted', when(row.created_at) + ' · ' + short(row.run_id)),
-      rowMetaDetails(row)))
+      rowMetaDetails(displayRow)))
   }
   root.append(el('p', 'no-match muted', 'No matching runs'))
   if (state.skipped) root.append(el('p', 'muted', 'Unreadable run records skipped · ' + state.skipped))
