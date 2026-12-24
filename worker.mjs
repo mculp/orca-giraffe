@@ -1,4 +1,5 @@
-import { existsSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { existsSync, readFileSync } from 'node:fs'
 import { basename, isAbsolute, join, relative } from 'node:path'
 import { bundledPaths, execute, failure, issueFromOrca, projectFromOrca } from './bridge.mjs'
 import { pullRequest } from './panel/pull-request.mjs'
@@ -107,8 +108,8 @@ function checkToolInputs(inputs) {
 }
 
 function workflowRequest(action, input) {
-  if (action === 'workflows') return only(input, [])
-  only(input, action === 'save_workflow' ? ['template', 'revision'] : ['template'])
+  if (action === 'workflows') return only(input, ['target'])
+  only(input, action === 'save_workflow' ? ['template', 'revision', 'target'] : ['template', 'target'])
   if (action === 'save_workflow' && !/^[0-9a-f]{64}$/.test(input.revision)) throw new Error('Missing library revision')
   const { template } = input
   only(template, templateFields)
@@ -155,6 +156,7 @@ function validate(action, input) {
     return { args: [input.id, input.artifact_id] }
   }
   if (authoring.includes(action)) {
+    if (input.target !== undefined && (typeof input.target !== 'string' || !/^[0-9a-f]{16}$/.test(input.target))) throw new Error('Invalid target')
     workflowRequest(action, input)
     return {}
   }
@@ -175,7 +177,8 @@ function validate(action, input) {
     return {}
   }
   if (action === 'review' || action === 'start') {
-    only(input, action === 'review' ? ['issue', 'workflow_id'] : ['issue', 'request_id', 'fingerprint', 'workflow_id'])
+    only(input, action === 'review' ? ['issue', 'workflow_id', 'target'] : ['issue', 'request_id', 'fingerprint', 'workflow_id', 'target'])
+    if (input.target !== undefined && (typeof input.target !== 'string' || !/^[0-9a-f]{16}$/.test(input.target))) throw new Error('Invalid target')
     if (input.workflow_id !== undefined && (typeof input.workflow_id !== 'string' ||
       !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(input.workflow_id))) throw new Error('Invalid workflow ID')
     if (action === 'start') {
@@ -345,9 +348,14 @@ export function sanitizeDoctorChecks(result, context = {}) {
   return checks.length ? { ok: result.ok, checks } : null
 }
 
-function publicWorkspace(w) {
-  return { id: w.id, name: w.name, branch: w.branch, focused: Boolean(w.focused) }
-}
+const publicWorkspace = w => ({
+  id: String(w.id),
+  name: String(w.name || basename(w.path || '')),
+  branch: w.branch ? String(w.branch) : null,
+  ...(w.project ? { project: String(w.project) } : {})
+})
+
+const publicWorkspaceWithFocus = w => ({ ...publicWorkspace(w), focused: Boolean(w.focused) })
 
 function sanitizeCommand(cmd) {
   if (!Array.isArray(cmd) || !cmd.length || cmd.length > 32) return null
@@ -419,7 +427,7 @@ export function sanitizeInitResult(action, result, workspace) {
   }
   const base = {
     ok: true,
-    workspace: publicWorkspace(workspace),
+    workspace: publicWorkspaceWithFocus(workspace),
     config_path: relConfig,
     detected,
     yaml: result.yaml
@@ -491,24 +499,31 @@ export function findWorkspaceConfig(rootPath, exists = existsSync) {
   return null
 }
 
+// A supplied workspace ID is authoritative: an ID that names no local workspace (remote, removed or unknown)
+// focuses nothing. Without an ID, only a single exact name and branch match counts.
+export function focusedWorkspace(local, ctx) {
+  if (!ctx || typeof ctx !== 'object') return null
+  if (ctx.workspaceId) return local.find(w => w.id === ctx.workspaceId) || null
+  const named = local.filter(w => w.name === ctx.displayName && w.branch === ctx.branch)
+  return named.length === 1 ? named[0] : null
+}
+
 async function discoverLocalWorkspaces(orca, exists = existsSync) {
-  if (!orca?.host?.call) return { configured: [], unconfigured: [], all: [] }
+  const none = { configured: [], unconfigured: [], all: [], focused: null, listFailed: false }
+  if (!orca?.host?.call) return none
   let list
-  try { list = await orca.host.call('workspace.list', {}) } catch { return { configured: [], unconfigured: [], all: [] } }
+  try { list = await orca.host.call('workspace.list', {}) } catch { return { ...none, listFailed: true } }
   const local = (list?.workspaces || []).filter(w =>
     w && (w.hostId === 'local' || w.hostId === null || w.hostId === undefined) &&
     typeof w.path === 'string' && isAbsolute(w.path)
   )
-  if (!local.length) return { configured: [], unconfigured: [], all: [] }
+  if (!local.length) return none
 
   let ctx = null
   try { ctx = await orca.host.call('workspace.readContext', {}) } catch { ctx = null }
-  const focused = ctx && (
-    local.find(w => w.id === ctx.workspaceId) ||
-    local.find(w => w.name === ctx.displayName && w.branch === ctx.branch)
-  ) || null
+  const focus = focusedWorkspace(local, ctx)
 
-  const ordered = focused ? [focused, ...local.filter(w => w.id !== focused.id)] : local
+  const ordered = focus ? [focus, ...local.filter(w => w !== focus)] : local
   const seenConfig = new Set()
   const seenRoot = new Set()
   const configured = []
@@ -516,14 +531,7 @@ async function discoverLocalWorkspaces(orca, exists = existsSync) {
   const all = []
   for (const w of ordered) {
     const configPath = findWorkspaceConfig(w.path, exists)
-    const entry = {
-      id: String(w.id),
-      name: String(w.name || basename(w.path)),
-      branch: w.branch ? String(w.branch) : null,
-      rootPath: w.path,
-      configPath,
-      focused: Boolean(focused && w.id === focused.id)
-    }
+    const entry = { ...publicWorkspace(w), rootPath: w.path, configPath, focused: w === focus }
     if (configPath) {
       if (seenConfig.has(configPath)) continue
       seenConfig.add(configPath)
@@ -535,16 +543,33 @@ async function discoverLocalWorkspaces(orca, exists = existsSync) {
       all.push(entry)
     }
   }
-  return { configured, unconfigured, all }
+  const focused = focus ? { ...publicWorkspace(focus), configured: configured.some(w => w.focused) } : null
+  return { configured, unconfigured, all, focused, listFailed: false }
 }
 
+// The configured local workspaces, focused first, and the focused workspace whether or not it is configured.
 export async function discoverWorkspaces(orca, exists = existsSync) {
-  const { configured } = await discoverLocalWorkspaces(orca, exists)
-  return configured
+  const { configured, focused, listFailed } = await discoverLocalWorkspaces(orca, exists)
+  return { workspaces: configured, focused, listFailed }
 }
 
-async function resolvePaths(orca, rawSettings, state) {
-  const settings = rawSettings || {}
+// Identifies the configuration a review was made against without disclosing its path.
+function targetKey(configPath) {
+  try {
+    return createHash('sha256').update(configPath).update('\0').update(readFileSync(configPath)).digest('hex').slice(0, 16)
+  } catch {
+    return null
+  }
+}
+
+const workspaceListError = () => ({ code: 'workspace_list', error: 'Could not read open workspaces from Orca. Try again.' })
+const workspaceMissingError = () => ({ code: 'workspace', error: 'That workspace is no longer open or has no Giraffe configuration. Choose another repository.' })
+
+// Single snapshot resolver for selection, observe, review and start.
+// The target is explicit: a workspace chosen in the panel, else the configuration pinned in Settings, else the focused
+// workspace when it has a configuration. There is no fallback to another workspace and no silent redirect.
+async function resolveTarget(orca, state, options = {}) {
+  const settings = (await orca.settings.get()) || {}
   const giraffePath = typeof settings.giraffePath === 'string' ? settings.giraffePath.trim() : ''
   const configPath = typeof settings.configPath === 'string' ? settings.configPath.trim() : ''
   const runsDir = typeof settings.runsDir === 'string' ? settings.runsDir.trim() : ''
@@ -560,46 +585,82 @@ async function resolvePaths(orca, rawSettings, state) {
   const bundled = bundledPaths()
   const effectiveGiraffePath = giraffePath || (bundled.available ? bundled.cli : '')
   const local = await discoverLocalWorkspaces(orca)
-
-  if (configPath) {
-    return {
-      paths: { giraffePath: effectiveGiraffePath, configPath, runsDir, rubyPath },
-      workspaces: [],
-      activeWorkspace: null,
-      unconfiguredWorkspaces: local.unconfigured.map(publicWorkspace),
-      unconfiguredTarget: local.unconfigured[0] || null,
-      allLocal: local.all
-    }
-  }
-
-  if (local.configured.length) {
-    const active = (state.selectedId && local.configured.find(w => w.id === state.selectedId)) || local.configured[0]
-    if (state.selectedId && active.id !== state.selectedId) state.selectedId = null
-    return {
-      paths: { giraffePath: effectiveGiraffePath, configPath: active.configPath, runsDir, rubyPath },
-      workspaces: local.configured.map(publicWorkspace),
-      activeWorkspace: { id: active.id, name: active.name, branch: active.branch },
-      rootPath: active.rootPath,
-      unconfiguredWorkspaces: local.unconfigured.map(publicWorkspace),
-      unconfiguredTarget: local.unconfigured[0] || null,
-      allLocal: local.all
-    }
-  }
-
-  return {
-    paths: { giraffePath: effectiveGiraffePath, configPath: '', runsDir, rubyPath },
-    workspaces: [],
-    activeWorkspace: null,
-    unconfiguredWorkspaces: local.unconfigured.map(publicWorkspace),
+  const { configured: discovered, focused, listFailed } = local
+  const pick = w => ({ id: w.id, name: w.name, branch: w.branch, ...(w.project ? { project: w.project } : {}) })
+  const publicWorkspaces = discovered.map(w => ({ ...pick(w), focused: w.focused }))
+  const initMeta = {
+    unconfiguredWorkspaces: local.unconfigured.map(publicWorkspaceWithFocus),
     unconfiguredTarget: local.unconfigured[0] || null,
     allLocal: local.all
+  }
+  const pinned = Boolean(configPath)
+
+  const selecting = Object.hasOwn(options, 'selectId')
+  const wantedId = selecting ? options.selectId : state.selectedId
+
+  if (wantedId) {
+    if (listFailed) {
+      return {
+        error: workspaceListError(),
+        paths: { giraffePath: effectiveGiraffePath, configPath, runsDir, rubyPath },
+        workspaces: publicWorkspaces,
+        activeWorkspace: null,
+        focused,
+        pinned,
+        target: { kind: 'none', key: null },
+        ...initMeta
+      }
+    }
+    const selected = discovered.find(w => w.id === wantedId)
+    if (!selected) {
+      return {
+        error: workspaceMissingError(),
+        paths: { giraffePath: effectiveGiraffePath, configPath, runsDir, rubyPath },
+        workspaces: publicWorkspaces,
+        activeWorkspace: null,
+        focused,
+        pinned,
+        target: { kind: 'none', key: null },
+        ...initMeta
+      }
+    }
+    const key = targetKey(selected.configPath)
+    if (selecting && key) state.selectedId = wantedId
+    return {
+      ...(key ? {} : { error: failure('configuration') }),
+      paths: { giraffePath: effectiveGiraffePath, configPath: selected.configPath, runsDir, rubyPath },
+      workspaces: publicWorkspaces,
+      activeWorkspace: pick(selected),
+      focused,
+      pinned,
+      target: { kind: 'selected', key },
+      rootPath: selected.rootPath,
+      ...initMeta
+    }
+  }
+
+  if (selecting) state.selectedId = null
+  const active = configPath ? null : discovered.find(w => w.focused) || null
+  const effectiveConfig = active ? active.configPath : configPath
+  const kind = configPath ? 'pinned' : active ? 'focused' : 'none'
+  const key = effectiveConfig ? targetKey(effectiveConfig) : null
+  return {
+    ...(effectiveConfig && !key ? { error: failure('configuration') } : {}),
+    paths: { giraffePath: effectiveGiraffePath, configPath: effectiveConfig, runsDir, rubyPath },
+    workspaces: publicWorkspaces,
+    activeWorkspace: active ? pick(active) : null,
+    focused,
+    pinned,
+    target: { kind, key },
+    rootPath: active?.rootPath,
+    ...initMeta
   }
 }
 
 async function handleInit(orca, state, action, input, signal) {
   validate(action, input)
-  const resolved = await resolvePaths(orca, await orca.settings.get(), state)
-  if (resolved.invalid || !resolved.paths.giraffePath) return failure('configuration')
+  const resolved = await resolveTarget(orca, state)
+  if (resolved.invalid || !resolved.paths?.giraffePath) return failure('configuration')
   const requestedId = typeof input?.workspace_id === 'string' && input.workspace_id.trim() ? input.workspace_id.trim() : null
   const target = requestedId
     ? resolved.allLocal.find(w => w.id === requestedId)
@@ -615,50 +676,54 @@ async function handleInit(orca, state, action, input, signal) {
   if (action !== 'init_write' || sanitized.error || !sanitized.written) return sanitized
 
   // Refresh workspace discovery & observe automatically so the panel transitions immediately.
-  const discovered = await discoverWorkspaces(orca)
-  const matched = discovered.find(w => w.id === target.id || w.rootPath === target.rootPath) || null
-  if (matched) state.selectedId = matched.id
-  const publicList = discovered.map(publicWorkspace)
-  const active = matched ? { id: matched.id, name: matched.name, branch: matched.branch } : null
+  const nextResolved = await resolveTarget(orca, state, { selectId: target.id })
+  const matched = !nextResolved.error && nextResolved.activeWorkspace && nextResolved.paths?.configPath ? nextResolved : null
   let observed = null
   if (matched) {
-    const nextPaths = { ...resolved.paths, configPath: matched.configPath }
-    const doctorContext = { configPath: matched.configPath, rootPath: matched.rootPath }
-    observed = checked(await execute(nextPaths, { action: 'observe' }, [], signal), { action: 'observe' }, doctorContext)
-    if (observed && typeof observed === 'object' && publicList.length) {
-      observed = { ...observed, workspaces: publicList, active_workspace: active }
+    const doctorContext = { configPath: matched.paths.configPath, rootPath: matched.rootPath || target.rootPath }
+    observed = checked(await execute(matched.paths, { action: 'observe' }, [], signal), { action: 'observe' }, doctorContext)
+    if (observed && typeof observed === 'object') {
+      observed = { ...observed, ...targetReply(matched) }
     }
   }
   return {
     ...sanitized,
-    workspaces: publicList,
-    active_workspace: active,
+    ...targetReply(matched || nextResolved),
     observe: observed
   }
 }
+
+const targetReply = ({ workspaces, activeWorkspace, focused, pinned, target }) =>
+  ({ workspaces, active_workspace: activeWorkspace, focused_workspace: focused, pinned, target })
 
 async function handle(orca, state, action, input, signal, lookup, projectLookup) {
   if (initActions.includes(action)) return handleInit(orca, state, action, input, signal)
   const { args, kind, reference, key, pr, mismatch } = validate(action, input)
   if (mismatch) return { code: 'workflow', error: mismatch }
-  const resolved = await resolvePaths(orca, await orca.settings.get(), state)
+  const resolved = await resolveTarget(orca, state)
   if (resolved.invalid) return failure('configuration')
-  const { paths, workspaces, activeWorkspace, rootPath, unconfiguredTarget, unconfiguredWorkspaces } = resolved
+  if (resolved.error) return action === 'observe' ? { ...resolved.error, ...targetReply(resolved) } : resolved.error
+  const { paths, rootPath, target, unconfiguredTarget, unconfiguredWorkspaces } = resolved
   const { giraffePath, configPath, runsDir } = paths
   if (!giraffePath || !(configPath || runsDir)) {
     if (action !== 'observe') return failure('configuration')
-    if (giraffePath && unconfiguredTarget) {
-      return {
-        setup: true,
-        unconfigured_workspace: publicWorkspace(unconfiguredTarget),
+    const hasTarget = resolved.workspaces.length || resolved.focused || resolved.pinned
+    const hasInit = Boolean(giraffePath && unconfiguredTarget)
+    if (!hasTarget && !hasInit) return { setup: true }
+    return {
+      setup: true,
+      ...(hasTarget ? targetReply(resolved) : {}),
+      ...(hasInit ? {
+        unconfigured_workspace: publicWorkspaceWithFocus(unconfiguredTarget),
         unconfigured_workspaces: unconfiguredWorkspaces
-      }
+      } : {})
     }
-    return { setup: true }
   }
   if ((!inspections.includes(action) || action === 'doctor') && action !== 'restore' && !configPath) return failure('configuration')
+  if (input.target !== undefined && input.target !== target.key) return failure('changed')
 
   const query = { action, ...input }
+  delete query.target
   if (pr) {
     delete query.issue
     query.pull_request = pr
@@ -685,41 +750,29 @@ async function handle(orca, state, action, input, signal, lookup, projectLookup)
       if (doc?.checks?.length) reply.checks = doc.checks
     } catch { /* graceful fallback to local checklist */ }
   }
-  if (action === 'observe' && workspaces.length && reply && typeof reply === 'object') {
-    return { ...reply, workspaces, active_workspace: activeWorkspace }
-  }
+  if (action === 'observe' && reply && typeof reply === 'object') return { ...reply, ...targetReply(resolved) }
+  if (action === 'review' && reply && !reply.error) return { ...reply, target: target.key }
   return reply
 }
 
 export function register(orca, lookup, projectLookup = projectFromOrca) {
   const state = { selectedId: null }
   const subscriptions = []
-  if (orca.events?.on) {
-    for (const event of ['workspace.created', 'workspace.removed']) {
-      subscriptions.push(orca.events.on(event, payload => {
-        if (event === 'workspace.removed' && payload?.workspaceId && payload.workspaceId === state.selectedId) {
-          state.selectedId = null
-        }
-      }))
-    }
-  }
   if (orca.settings?.onDidChange) {
     subscriptions.push(orca.settings.onDidChange(() => { state.selectedId = null }))
   }
+  // An explicit choice only: null returns to the pinned configuration or the focused workspace.
   orca.panels.handle('runs.select_workspace', async input => {
     only(input || {}, ['workspace_id'])
     const id = input?.workspace_id
     if (id !== null && id !== undefined && (typeof id !== 'string' || !id.trim() || id.length > 256)) {
       throw new Error('Invalid workspace ID')
     }
-    state.selectedId = id ? id.trim() : null
-    const discovered = await discoverWorkspaces(orca)
-    const active = (state.selectedId && discovered.find(w => w.id === state.selectedId)) || discovered[0] || null
-    if (state.selectedId && active?.id !== state.selectedId) state.selectedId = null
-    return {
-      workspaces: discovered.map(({ id: wid, name, branch, focused }) => ({ id: wid, name, branch, focused })),
-      active_workspace: active ? { id: active.id, name: active.name, branch: active.branch } : null
-    }
+    const wanted = id ? id.trim() : null
+    const resolved = await resolveTarget(orca, state, { selectId: wanted })
+    if (resolved.invalid) return failure('configuration')
+    if (resolved.error) return { ...resolved.error, ...targetReply(resolved) }
+    return targetReply(resolved)
   })
   for (const action of methods) {
     orca.panels.handle('runs.' + action, (input, { signal }) => handle(orca, state, action, input, signal, lookup, projectLookup))

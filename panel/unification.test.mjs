@@ -414,3 +414,21 @@ test('setup view, errorCard, and cleanErrorText guide configuration fixes and re
     assert.equal(sanitizeDoctorChecks({ error: 'unsupported' }), null)
   })
 })
+
+test('Publish-disabled default workflow uses observed capabilities for New Run launch copy', () => {
+  const project = {
+    github_repo: 'example/app', base: 'origin/main', pr_base: 'main',
+    runner: 'claude', model: 'sonnet', run_budget_usd: 25, store: 'local', checks: 2,
+    workflows: [
+      { id: 'default', name: 'Default', scope: 'repository', version: 1, finish: 'DONE', digest: '1'.repeat(64) },
+      { id: 'giraffe-adopt-pr', name: 'Adopt PR', scope: 'builtin', version: 1, finish: 'PLAN', digest: '2'.repeat(64) }
+    ]
+  }
+  withFakeDom(({ textOf }) => {
+    const form = newRun({ preview: false, project }, 'GIR-42', 'default')
+    const text = textOf(formView({ form, preview: false }))
+    assert.match(text, /Stop after.*Done \(no PR\)/)
+    assert.match(text, /\(without Publish\)/)
+    assert.doesNotMatch(text, /push a branch|open a draft PR|Deliver into/i)
+  })
+})

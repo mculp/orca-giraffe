@@ -420,8 +420,15 @@ select.entry { min-width: 0; text-overflow: ellipsis; cursor: pointer }
 .tool .icon { width: 16px; height: 16px }
 .tool:not(:disabled):hover { color: var(--ink); background: var(--hover) }
 .tool:disabled { opacity: .32 }
-.wf-add { color: var(--gold); padding: 4px 7px; gap: 3px; margin-left: 5px; background: color-mix(in srgb, var(--gold) 8%, var(--bg)); border-color: color-mix(in srgb, var(--gold) 20%, var(--bg)) }
-.wf-add:hover { color: var(--gold); border-color: currentColor }
+.wf-actions { margin: 10px var(--pad) 0; display: flex; flex-wrap: wrap; gap: 6px }
+.wf-add { flex: 1 1 auto; justify-content: center; min-height: 32px; color: var(--gold); padding: 6px 12px; gap: 6px; font-size: 12px; font-weight: 550; border-radius: 8px; background: color-mix(in srgb, var(--gold) 12%, var(--bg)); border: 1px solid color-mix(in srgb, var(--gold) 36%, var(--bg)) }
+.wf-add:not(:disabled):hover { color: var(--gold); background: color-mix(in srgb, var(--gold) 18%, var(--bg)); border-color: var(--gold) }
+.wf-add:disabled { opacity: .42 }
+.wf-continue { flex: 1 1 auto; justify-content: center; min-height: 32px; padding: 6px 10px; gap: 5px; font-size: 12px; font-weight: 500; border-radius: 8px; border: 1px solid var(--line); background: color-mix(in srgb, var(--ink) 4%, var(--bg)) }
+.wf-continue:not(:disabled):hover { color: var(--gold); border-color: var(--gold) }
+.wf-continue-card { display: grid; gap: 6px; padding-top: 10px; border-top: 1px solid var(--line) }
+.wf-diagram > .wf-note { margin: 10px var(--pad) 0; border-radius: 0 7px 7px 0 }
+.wf-parent-note { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; justify-content: space-between }
 .wf-selected { margin: 0 var(--pad); border: 1px solid var(--line); padding: 6px; gap: 2px; border-radius: 9px; background: color-mix(in srgb, var(--ink) 3%, var(--bg)) }
 .wf-select { flex: 1; min-width: 0; padding: 3px 4px 3px 2px; border-radius: 5px }
 .wf-select > .icon, .wf-node > .icon, .wf-choice > .icon { color: var(--dim); width: 13px; height: 13px }
@@ -521,7 +528,7 @@ select.entry { min-width: 0; text-overflow: ellipsis; cursor: pointer }
   .wf-heading { gap: 4px }
   .wf-heading > strong { font-size: 14px }
   .wf-tools .tool { width: 24px }
-  .wf-add { padding: 4px 5px; margin-left: 2px; font-size: 11px }
+  .wf-add, .wf-continue { padding: 5px 8px; font-size: 11.5px }
   .wf-selected .wf-symbol { display: none }
   .wf-overview summary { flex-wrap: wrap }
   header { gap: 2px }
@@ -540,7 +547,6 @@ select.entry { min-width: 0; text-overflow: ellipsis; cursor: pointer }
   .wf-node { gap: 6px }
   .wf-wrap .wf-skipped, .wf-wrap .wf-loop-note, .wf-wrap .wf-located { margin-left: 45px }
   .wf-heading > strong { font-size: 13px }
-  .wf-add .icon { display: none }
 }
 .step-time { flex: none; font-size: 10.5px; color: var(--dim); font-variant-numeric: tabular-nums; white-space: nowrap }
 .elapsed { font-variant-numeric: tabular-nums }

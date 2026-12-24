@@ -1,6 +1,6 @@
 import { button, el, icon, money } from './view.mjs'
 import { title } from './model.mjs'
-import { LOOP_EXITS, adoptPrId, builtins, declaration, declared, droppedRequirements, endings, entry, isBuiltin, kinds, optionState, removable, scopes, stages, toolOf } from './studio-model.mjs'
+import { LOOP_EXITS, adoptPrId, allowedPlacements, builtins, declaration, declared, droppedRequirements, endings, entry, isBuiltin, isLossyReparent, kinds, optionState, removable, scopes, stages, toolOf } from './studio-model.mjs'
 
 export function tool(action, label, glyph, value = '') {
   const b = button('tool', action, value, icon(glyph))
@@ -63,21 +63,34 @@ export function metadata(studio) {
   const { draft, library } = studio
   const base = isBuiltin(draft)
   const form = studio.editing
+  const lockedParentId = studio.baseParent !== 'default' ? studio.baseParent : null
+  const lockedParent = lockedParentId ? entry(library, lockedParentId) : null
   const parent = entry(library, form.parent)
   const finish = stages(library.catalog, parent.plan.finish)
   const goals = form.project_mode ? ['DONE'] : library.catalog.goals.filter(id => finish.includes(id))
+  const minScope = lockedParent ? scopes.indexOf(lockedParent.template.scope) + 1 : 0
+  const allowedScopes = scopes.slice(minScope)
+  const scopeChoices = allowedScopes.length ? allowedScopes : [form.scope]
   const possible = library.entries.filter(({ template: t }) => t.id !== form.id && t.id !== adoptPrId &&
-    (t.id === 'default' || scopes.indexOf(t.scope) < scopes.indexOf(form.scope)))
+    (t.id === 'default' || scopes.indexOf(t.scope) < scopes.indexOf(form.scope)) &&
+    (!lockedParentId || !isLossyReparent(library, lockedParentId, t.id)))
   const finishHint = form.project_mode ? 'Project workflows must finish with delivery: CI Watch, Bot Feedback, Validate, Review App, Description Sync and Done.' :
     form.finish === 'DONE' ? 'Continues on the same graph after the draft PR: CI Watch, Bot Feedback, Validate, Review App, Description Sync and Done. Not delivered until Done passes.' :
     form.finish === 'PUBLISH' ? 'Can push a branch and open a draft PR. Stopping at a draft is intentional. The run is not delivered.' :
       form.finish === 'PLAN' ? 'Stop before Build. No code changes or publication.' : 'Build and verify locally. No push or draft PR.'
   const block = el('div', 'wf-fields',
     field('Workflow name', textField('name', form.name)),
-    field('Scope', select('scope', form.scope, scopes), 'Saved locally for this repository.'),
+    field('Scope', select('scope', form.scope, scopeChoices),
+      lockedParent ? 'Scope must stay narrower than parent workflow ' + lockedParent.template.name + '.' : 'Saved locally for this repository.'),
     field('Builds on', select('parent', form.parent, possible.map(({ template: t }) => [t.id, t.name])),
-      'Parent requirements carry over to this workflow.'),
+      lockedParent
+        ? 'Inherited constraints from ' + lockedParent.template.name + ' cannot be dropped by reparenting.'
+        : 'Parent requirements carry over to this workflow.'),
     field('Stop after', select('finish', form.finish, goals.map(id => [id, endings[id]])), finishHint))
+  if (lockedParent) {
+    block.append(el('p', 'wf-note', 'Reparenting away from ' + lockedParent.template.name + ' is blocked so inherited constraints are never weakened. Open the parent workflow to change shared rules.'),
+      button('back', 'load', lockedParent.template.id, icon('arrow'), 'Open parent · ' + lockedParent.template.name))
+  }
   if (form.project_mode) block.prepend(el('p', 'wf-note', 'Project scheduling · ' + (form.project_mode === 'stack' ? 'Project Stack' : 'Project Prototype')))
   if (base) block.prepend(el('p', 'wf-note', 'You are creating a copy. Giraffe’s built-in workflow stays available.'))
   return block
@@ -89,9 +102,13 @@ export function picker(studio) {
   for (const [kind, [name, description]] of Object.entries(kinds)) {
     if (kind === 'tool' && !(library.catalog.tools?.length && library.catalog.before.tool)) continue
     if (!Array.isArray(library.catalog.before[kind])) continue
-    const allowed = library.catalog.before[kind].filter(id => plan.steps.includes(id))
+    const allowed = allowedPlacements(library.catalog, plan, kind)
     const disabled = target ? !allowed.includes(target) : !allowed.length
-    const hint = disabled ? (kind === 'review' ? 'Requires a built candidate.' : 'Requires an isolated worktree.') : description
+    const hint = !disabled ? description :
+      kind === 'check' && !library.catalog.checks?.length ? 'No repository checks configured.' :
+      allowed.length ? 'Available before ' + allowed.map(title).join(', ') + '.' :
+      kind === 'review' || kind === 'tool' ? 'Requires Verify or Publish in this workflow.' :
+      'Requires an isolated worktree.'
     const row = button('wf-choice', 'choose-kind', kind, symbol(kind),
       el('span', 'wf-choice-text', el('strong', '', name), el('span', 'muted', hint)), icon('arrow'))
     row.disabled = disabled
@@ -230,12 +247,16 @@ export function coreFields(studio) {
     if (configured?.prompt) area.append(el('p', 'wf-note', 'Built-in instructions · ' + configured.prompt))
     if (configured?.model) area.append(el('div', 'wf-spec', el('span', 'muted', 'Model'), title(configured.model)))
     if (configured?.budget) area.append(el('div', 'wf-spec', el('span', 'muted', 'Per call · USD'), money(configured.budget)))
-    area.append(el('p', 'wf-help', 'Adopt PR is a read-only built-in workflow.'))
+    area.append(el('p', 'wf-help', 'Adopt PR is a built-in, plan-only workflow and cannot be edited.'))
     return area
   }
   if (isBuiltin(draft)) area.append(el('p', 'wf-help', 'Applying changes creates a personal copy.'))
   for (const decl of decls) area.append(optionRow(studio, decl, own[decl.key]))
   area.append(el('div', 'wf-diff'))
+  if (!isBuiltin(draft) && draft.parent && draft.parent !== 'default') {
+    const parentName = entry(library, draft.parent)?.template.name || draft.parent
+    area.append(button('back', 'load', draft.parent, icon('arrow'), 'Open parent · ' + parentName))
+  }
   const sources = reusable(studio, selected)
   if (sources.length) {
     area.append(el('div', 'wf-field', el('label', 'caption', 'Reuse a configuration'),
@@ -295,10 +316,10 @@ export function settingsFrom(data, decls) {
 }
 
 export function nodeFields(studio) {
-  const { editing: node, library, plan } = studio
+  const { editing: node, library, plan, draft } = studio
   const { catalog } = library
   const [label, hint] = kinds[node.kind]
-  const targets = catalog.before[node.kind].filter(id => plan.steps.includes(id))
+  const targets = allowedPlacements(catalog, plan, node.kind)
   const area = el('div', 'wf-fields', el('div', 'wf-description', symbol(node.kind), el('span', '', hint)),
     field('Node name', textField('name', node.name)),
     field('Insert before', select('before', node.before, targets)))
@@ -332,6 +353,10 @@ export function nodeFields(studio) {
   if (studio.locked) {
     for (const field of area.querySelectorAll('input,select,textarea')) field.disabled = true
     area.append(el('p', 'wf-note', 'This node is required by the parent workflow.'))
+    if (draft.parent && draft.parent !== 'default') {
+      const parentName = entry(library, draft.parent)?.template.name || draft.parent
+      area.append(button('back', 'load', draft.parent, icon('arrow'), 'Open parent · ' + parentName))
+    }
   }
   return area
 }
@@ -385,23 +410,25 @@ export function flowFields(studio) {
   if (core) {
     const skipped = (draft.skips || []).find(entry => entry.node === id) || (plan.skips || []).find(entry => entry.node === id)
     const inheritedSkip = origins.skips?.[id] === 'inherited'
+    const inheritedStage = origins.steps?.[id] === 'inherited'
+    const skipLocked = inheritedSkip || inheritedStage
     if (removable(catalog, id, plan.finish)) {
       const box = el('input', '')
       box.type = 'checkbox'
       box.name = 'skip'
       box.checked = !!skipped
-      box.disabled = inheritedSkip
+      box.disabled = skipLocked
       const reason = textField('skip_reason', skipped?.reason)
       reason.required = false
       reason.maxLength = 200
-      reason.disabled = inheritedSkip
+      reason.disabled = skipLocked
       reason.placeholder = 'Why is this stage skipped?'
       area.append(el('fieldset', 'wf-links wf-skip', el('legend', 'caption', 'Skip'),
-        el('label', '', box, 'Skip this stage'), reason,
+        el('label', skipLocked ? 'wf-locked' : '', box, 'Skip this stage'), reason,
         el('p', 'wf-help', 'A skipped stage stays in the graph and is recorded in the run history with this reason.')))
       if (inheritedSkip) area.append(lockedNote('This skip comes from a parent workflow.'))
       if (!skipped) area.append(...[dropNote(catalog, plan, id)].filter(Boolean))
-      if (origins.steps?.[id] === 'inherited') area.append(lockedNote('This stage is inherited from the parent workflow and cannot be removed.'))
+      if (inheritedStage) area.append(lockedNote('This stage is inherited from the parent workflow and cannot be skipped or removed.'))
       else area.append(button('back wf-before', 'remove-stage', id, icon('trash'), 'Remove ' + stageName(plan, id)))
     } else {
       area.append(lockedNote('This workflow ends here. Choose another ending to remove or skip it.'))
@@ -436,6 +463,10 @@ export function flowFields(studio) {
         field('Exit condition', exit, 'The run stops looping when this condition holds or the retry budget is spent. The engine rejects a retry once either is true.'),
         field('Retry budget', retries, 'Whole number above zero. Each retry builds a new candidate and reruns every later check.')))
       if (inheritedLoop) area.append(lockedNote('This loop comes from a parent workflow. A child may not reroute it or raise its budget.'))
+    }
+    if ((inheritedStage || inheritedSkip || origins.loops?.[id] === 'inherited') && draft.parent && draft.parent !== 'default') {
+      const parentName = entry(library, draft.parent)?.template.name || draft.parent
+      area.append(button('back', 'load', draft.parent, icon('arrow'), 'Open parent · ' + parentName))
     }
   }
   return area

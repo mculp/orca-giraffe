@@ -1,7 +1,30 @@
 import { el, icon, button, connect } from './view.mjs'
 import { title } from './model.mjs'
-import { adoptPrId, loopExitLabel, builtins, declared, droppedRequirements, kinds, endings, isBuiltin } from './studio-model.mjs'
+import { adoptPrId, canContinueDraftToDone, continuationPreview, entry, loopExitLabel, builtins, declared, droppedRequirements, kinds, endings, isBuiltin, removedStageLock, stages } from './studio-model.mjs'
 import { tool, symbol, nodeFields, metadata, coreFields, picker, flowFields, stageName, droppedText } from './studio-fields.mjs'
+
+function continuationControl(studio) {
+  const { library, draft, plan, invalid } = studio
+  if (!canContinueDraftToDone(library, draft)) return null
+  const btn = button('compact wf-continue', 'continue-done', '', icon('next'), 'Continue to Done')
+  if (invalid) {
+    const reason = 'Fix the problem shown above before continuing to Done.'
+    btn.disabled = true
+    btn.title = reason
+    return { button: btn, detail: el('p', 'wf-help', reason) }
+  }
+  const preview = continuationPreview(library, draft, plan)
+  if (!preview) return null
+  if (!preview.ok) {
+    btn.disabled = true
+    btn.title = preview.error
+    return { button: btn, detail: el('p', 'wf-help', preview.error) }
+  }
+  return {
+    button: btn,
+    detail: el('p', 'wf-help', 'Adds ' + preview.added.map(id => stageName(preview.plan, id)).join(', ') + '.')
+  }
+}
 
 function presetBadge(item) {
   if (item.id === adoptPrId) return 'Pull request'
@@ -12,7 +35,7 @@ function presetBadge(item) {
 
 function row(studio, id) {
   const { plan, draft } = studio
-  const readOnly = draft.id === adoptPrId
+  const readOnly = draft.id === adoptPrId || draft.id === 'default'
   const node = plan.nodes.find(n => n.id === id)
   const tuned = plan.settings[id] && Object.keys(plan.settings[id]).length
   const locked = node && (isBuiltin(draft) || !draft.nodes.some(n => n.id === node.id))
@@ -23,9 +46,10 @@ function row(studio, id) {
   const main = button('wf-node', 'inspect-node', id, mark, el('strong', '', label),
     locked ? icon('lock') : null, badge ? el('span', 'wf-tag', badge) : null, icon('arrow'))
   main.title = node?.prompt || node?.check || node?.tool || plan.settings[id]?.prompt || builtins[id]?.[1] || label
-  const add = tool('insert', 'Insert before ' + label, 'plus', id)
+  const atLimit = plan.nodes.length >= studio.library.catalog.max_nodes
+  const add = tool('insert', atLimit ? 'This workflow has reached its node limit.' : 'Insert before ' + label, 'plus', id)
   add.classList.add('wf-insert')
-  add.disabled = !!node || readOnly
+  add.disabled = !!node || readOnly || atLimit
   if (node || readOnly) add.hidden = true
   const flow = tool('flow', 'Connections, skip and loop for ' + label, 'branch', id)
   flow.classList.add('wf-flow')
@@ -80,10 +104,27 @@ function effects(studio) {
 }
 
 function removedStages(studio) {
-  const removed = studio.draft.removed || []
-  if (!removed.length) return null
+  const { draft, library } = studio
+  const active = stages(library.catalog, draft.finish)
+  const parent = draft.id === 'default' ? null : entry(library, draft.parent)?.plan
+  const all = [...new Set([...(parent?.removed || []), ...(draft.removed || [])])].filter(id => active.includes(id))
+  if (!all.length) return null
   const box = el('section', 'wf-removed', el('strong', 'caption', 'Removed stages'))
-  for (const id of removed) box.append(el('div', 'between', el('span', '', title(id)), button('compact', 'restore-stage', id, icon('undo'), 'Restore')))
+  for (const id of all) {
+    const lock = removedStageLock(library, draft, id)
+    if (!lock) {
+      box.append(el('div', 'between', el('span', '', title(id)),
+        button('compact', 'restore-stage', id, icon('undo'), 'Restore')))
+    } else if (lock.kind === 'repository') {
+      box.append(el('div', 'between', el('span', 'wf-locked', title(id)),
+        el('span', 'wf-locked', 'Set in repository configuration')))
+    } else if (lock.kind === 'inherited') {
+      box.append(el('div', 'between', el('span', 'wf-locked', title(id) + ' · Inherited'),
+        lock.parentId && lock.parentId !== 'default' ? button('compact', 'load', lock.parentId, icon('arrow'), 'Open parent') : null))
+    } else {
+      box.append(el('div', 'between', el('span', '', title(id))))
+    }
+  }
   return box
 }
 
@@ -116,16 +157,25 @@ function templateHeader(studio) {
 function diagram(studio) {
   const { plan, dirty, draft, past, future, library } = studio
   const readOnly = draft.id === adoptPrId
+  const builtin = isBuiltin(draft)
   const undo = tool('undo', 'Undo change', 'undo')
   const redo = tool('redo', 'Redo change', 'redo')
   undo.disabled = !past.length
   redo.disabled = !future.length
-  const actions = readOnly ? null : el('div', 'wf-tools', undo, redo, button('compact wf-add', 'add', '', icon('plus'), 'Add node'))
-  const heading = el('div', 'between wf-heading', el('strong', '', 'Workflow Studio'), actions)
+  const tools = readOnly ? null : el('div', 'wf-tools', undo, redo)
+  const heading = el('div', 'between wf-heading', el('strong', '', 'Workflow Studio'), tools)
+  const addBtn = button('compact wf-add', 'add', '', icon('plus'), 'Add node')
+  if (plan.nodes.length >= library.catalog.max_nodes) {
+    addBtn.disabled = true
+    addBtn.title = 'This workflow has reached its node limit.'
+  }
+  const canContinue = canContinueDraftToDone(library, draft)
+  const continuation = continuationControl(studio)
+  const actions = readOnly ? null : el('div', 'wf-actions', addBtn, continuation?.button, continuation?.detail)
   const map = el('div', 'graph wf-graph', ...plan.steps.map(id => row(studio, id)))
   const info = el('div', 'wf-status', icon(dirty ? 'time' : 'check'),
     dirty ? 'Unsaved changes' : (studio.saved ? 'Saved' : plan.steps.length + ' steps'),
-    el('span', 'muted', readOnly ? 'Built-in · Read only' : studio.preview ? 'Preview only' : (plan.nodes.length || 'No') + ' added'))
+    el('span', 'muted', readOnly ? 'Built-in · Plan only' : builtin ? 'Built-in · Copy on edit' : studio.preview ? 'Preview only' : (plan.nodes.length || 'No') + ' added'))
   const buttons = el('div', 'wf-bottom', info)
   if (dirty) {
     const apply = button('primary', 'save', '', studio.busy ? 'Validating…' : 'Save workflow', studio.busy ? null : icon('check'))
@@ -137,11 +187,23 @@ function diagram(studio) {
     buttons.append(apply)
   } else {
     buttons.append(button('primary', 'use', '', 'Use for new run', icon('next')))
-    if (draft.id !== 'default' && draft.id !== adoptPrId && draft.scope !== 'personal') {
+    if (!builtin && draft.scope !== 'personal') {
       buttons.append(button('back', 'extend', '', icon('branch'), 'Build on this workflow'))
     }
   }
-  const area = el('div', 'wf-diagram', heading, templateHeader(studio), map)
+  const note = readOnly
+    ? el('p', 'wf-note wf-plan-only', 'Adopt PR is a built-in, plan-only workflow. It stops after Plan and cannot be edited or copied.')
+    : builtin
+      ? el('p', 'wf-note wf-builtin-note', 'Built-in workflow · Immutable. Adding a node or changing settings creates an editable copy.')
+      : null
+  const parentLimitNote = !readOnly && draft.finish !== 'DONE' && !canContinue
+    ? el('div', 'wf-note wf-parent-note',
+      draft.parent && draft.parent !== 'default'
+        ? el('span', '', 'The parent workflow stops before Done. Open the parent to continue without losing inherited steps.')
+        : el('span', '', 'Repository policy stops before Done. Choose a repository that permits delivery in New Run.'),
+      draft.parent && draft.parent !== 'default' ? button('compact', 'load', draft.parent, icon('arrow'), 'Open parent') : null)
+    : null
+  const area = el('div', 'wf-diagram', heading, templateHeader(studio), actions, note, parentLimitNote, map)
   if (studio.invalid) {
     const place = studio.invalid.location
     const where = place?.stage ? title(place.stage) : place?.edge ? place.edge.split('->').map(title).join(' → ') : ''
@@ -153,7 +215,6 @@ function diagram(studio) {
     buttons.prepend(error(studio.error))
     if (studio.conflict) buttons.append(button('back', 'recover', '', 'Reload and keep my changes as a copy'))
   }
-  if (actions && plan.nodes.length >= library.catalog.max_nodes) actions.querySelector('.wf-add').disabled = true
   return [area, buttons]
 }
 
@@ -199,7 +260,12 @@ function editor(studio) {
   const fixed = mode === 'node' && studio.locked || (core || flow) && (readOnly || (core && !declared(library.catalog, selected).length))
   if (!fixed) form.append(controls)
   if (core && !readOnly) {
-    form.append(button('back wf-before', 'insert', selected, icon('plus'), 'Insert before ' + title(selected)))
+    const insertBtn = button('back wf-before', 'insert', selected, icon('plus'), 'Insert before ' + title(selected))
+    if (studio.plan.nodes.length >= library.catalog.max_nodes) {
+      insertBtn.disabled = true
+      insertBtn.title = 'This workflow has reached its node limit.'
+    }
+    form.append(insertBtn)
   }
   return form
 }
@@ -212,8 +278,15 @@ export function drawStudio(studio) {
   switch (mode) {
     case 'diagram': contents = diagram(studio); break
     case 'library': contents = [libraryList(studio)]; break
-    case 'picker': contents = [el('div', 'wf-fields', el('h1', '', 'Add node'),
-      el('p', 'wf-help', studio.target ? 'Before ' + title(studio.target) : 'Choose a node to insert into ' + draft.name + '.'), picker(studio))]; break
+    case 'picker': {
+      const continuation = !studio.target && !studio.invalid ? continuationControl(studio) : null
+      const continueCard = continuation ? el('div', 'wf-continue-card', continuation.button, continuation.detail) : null
+      contents = [el('div', 'wf-fields', el('h1', '', 'Add node'),
+        el('p', 'wf-help', studio.target ? 'Before ' + title(studio.target) : 'Choose a node to insert into ' + draft.name + '.'),
+        isBuiltin(draft) ? el('p', 'wf-note', 'Adding a node creates an editable copy of ' + draft.name + '.') : null,
+        picker(studio), continueCard)]
+      break
+    }
     case 'discard': contents = [el('div', 'wf-fields', el('h1', '', 'Discard changes?'), el('p', 'wf-help', 'This draft has not been saved.'),
       button('primary', 'cancel-edit', '', 'Keep editing'), button('back', 'discard', '', 'Discard changes'))]; break
     case 'error': contents = [error(studio.error), button('compact', 'retry-load', '', 'Try again')]; break
