@@ -29,7 +29,8 @@ test('empty settings discover a thin client: extends, repository and pack workfl
     'workflows/pack-gated.yml': 'name: Pack gated\nfinish: PUBLISH\nnodes:\n- id: w-pack\n  kind: approval\n  name: Release approval\n  prompt: Approve the release?\n  before: PUBLISH\n  after: []\n'
   })
   const app = repository(dir, 'thin-app', {
-    '.giraffe/config.yml': yaml({ extends: '../../packs/shared', github_repo: 'example/thin-app', workflow_tools: { 'Repo inventory': tool('.giraffe/tools/repo-inventory.sh') } }),
+    '.giraffe/config.yml': yaml({ extends: '../../packs/shared', github_repo: 'example/thin-app', runner: 'scripted', script: 'script.json', workflow_tools: { 'Repo inventory': tool('.giraffe/tools/repo-inventory.sh') } }),
+    '.giraffe/script.json': '{}\n', // no model CLI, so doctor needs none installed
     '.giraffe/tools/repo-inventory.sh': '#!/bin/sh\necho "{}"\n',
     '.giraffe/workflows/fast-verify.yml': 'name: Fast verify\nfinish: VERIFY\n'
   })
