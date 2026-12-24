@@ -7,7 +7,7 @@ import { pullRequest } from './pull-request.mjs'
 import { cleanBlockedReasons, sanitizeWaitReason, stateOf, stopInfo } from './model.mjs'
 import { samplePrReview, samplePrRun, sampleRun, samples } from './sample.mjs'
 import { adoptPrId, choices, entry, layout, sampleLibrary } from './studio-model.mjs'
-import { formView, launchExplanation, newRun, workflowChangesSummary } from './forms.mjs'
+import { formView, intent, launchExplanation, newRun, workflowChangesSummary } from './forms.mjs'
 import { browser, cleanErrorText, errorCard, inspect } from './view.mjs'
 
 test('self-bundled RUBYLIB isolates controller from Bundler and gem env vars', () => {
@@ -412,5 +412,80 @@ test('setup view, errorCard, and cleanErrorText guide configuration fixes and re
     assert.equal(cleaned.checks[1].detail, null)
     assert.ok(!JSON.stringify(cleaned).includes('/Users/dev'))
     assert.equal(sanitizeDoctorChecks({ error: 'unsupported' }), null)
+  })
+})
+
+test('Publish-disabled default workflow uses observed capabilities for New Run launch copy', () => {
+  const project = {
+    github_repo: 'example/app', base: 'origin/main', pr_base: 'main',
+    runner: 'claude', model: 'sonnet', run_budget_usd: 25, store: 'local', checks: 2,
+    workflows: [
+      { id: 'default', name: 'Default', scope: 'repository', version: 1, finish: 'DONE', digest: '1'.repeat(64) },
+      { id: 'giraffe-adopt-pr', name: 'Adopt PR', scope: 'builtin', version: 1, finish: 'PLAN', digest: '2'.repeat(64) }
+    ]
+  }
+  withFakeDom(({ textOf }) => {
+    const form = newRun({ preview: false, project }, 'GIR-42', 'default')
+    const text = textOf(formView({ form, preview: false }))
+    assert.match(text, /Stop after.*Done \(no PR\)/)
+    assert.match(text, /\(without Publish\)/)
+    assert.doesNotMatch(text, /push a branch|open a draft PR|Deliver into/i)
+  })
+})
+
+test('unconfirmed launch disables repository switching and rescanning while preserving pending request_id', () => {
+  const pending = {
+    issue: 'GIR-42',
+    workflow_id: 'default',
+    target: '0123456789abcdef',
+    fingerprint: 'f'.repeat(64),
+    request_id: '11111111-1111-4111-8111-111111111111'
+  }
+  const project = {
+    github_repo: 'example/app', base: 'origin/main', pr_base: 'main',
+    runner: 'claude', model: 'sonnet', run_budget_usd: 25, store: 'local', checks: 2,
+    workflows: [{ id: 'default', name: 'Default', scope: 'repository', version: 1, finish: 'DONE', digest: '1'.repeat(64) }]
+  }
+  const workspaces = [
+    { id: 'ws-a', name: 'app-a', branch: 'main', focused: true },
+    { id: 'ws-b', name: 'app-b', branch: 'main', focused: false }
+  ]
+  const form = {
+    action: 'start',
+    text: 'GIR-42',
+    project,
+    workflow: project.workflows[0],
+    pending,
+    busy: false,
+    plan: {
+      ticket: { id: 'GIR-42', title: 'Test issue' },
+      project,
+      workflow: { ...project.workflows[0], steps: ['TRIAGE', 'DONE'], dependencies: { TRIAGE: [], DONE: ['TRIAGE'] }, nodes: [], settings: {} },
+      base_sha: 'a'.repeat(40),
+      fingerprint: pending.fingerprint,
+      request_id: pending.request_id,
+      target: pending.target
+    }
+  }
+  assert.deepEqual(intent(form), pending)
+  withFakeDom(() => {
+    const view = formView({
+      preview: false,
+      form,
+      workspaces,
+      activeWorkspace: workspaces[0],
+      focusedWorkspace: { ...workspaces[0], configured: true },
+      pinned: false,
+      target: { kind: 'focused', key: pending.target },
+      targetKey: pending.target
+    })
+    const walk = node => !node || typeof node !== 'object' ? [] : [node, ...(node.children || []).flatMap(walk)]
+    const all = walk(view)
+    const picker = all.find(n => n.id === 'repository')
+    const rescan = all.find(n => n.dataset?.action === 'rescan-repositories')
+    assert.ok(picker, 'repository picker exists')
+    assert.ok(rescan, 'rescan button exists')
+    assert.equal(picker.disabled, true)
+    assert.equal(rescan.disabled, true)
   })
 })

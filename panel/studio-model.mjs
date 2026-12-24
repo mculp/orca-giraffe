@@ -68,11 +68,107 @@ export function uuid() {
 
 export const adoptPrId = 'adopt-pr'
 export const builtinIds = ['default', 'giraffe-draft-pr', 'giraffe-project-prototype', 'giraffe-project-stack']
+export const draftToDoneAddedStages = ['CI-WATCH', 'BOT-FEEDBACK']
 
 export const copy = value => JSON.parse(JSON.stringify(value))
 export const entry = (library, id) => library.entries.find(item => item.template.id === id)
 export const isBuiltin = template => template.id === adoptPrId || (builtinIds.includes(template.id) && template.scope === 'repository')
 export const stages = (catalog, finish) => catalog.stages.slice(0, catalog.stages.indexOf(finish) + 1)
+
+export function allowedPlacements(catalog, plan, kind) {
+  const allowed = catalog.before?.[kind]
+  if (!Array.isArray(allowed)) return []
+  if (kind === 'check' && !catalog.checks?.length) return []
+  if (kind === 'tool' && !catalog.tools?.length) return []
+  return allowed.filter(id => plan.steps.includes(id))
+}
+
+export function defaultPlacement(catalog, plan, kind, target = null) {
+  const allowed = allowedPlacements(catalog, plan, kind)
+  if (!allowed.length) return null
+  if (target && allowed.includes(target)) return target
+  if (allowed.includes(plan.finish)) return plan.finish
+  return allowed[allowed.length - 1]
+}
+
+export function isLossyReparent(library, fromParentId, toParentId) {
+  if (!fromParentId || fromParentId === 'default' || fromParentId === toParentId) return false
+  const target = entry(library, toParentId)
+  if (!target) return true
+  return !(target.plan.lineage || []).some(item => item.id === fromParentId)
+}
+
+export function canContinueDraftToDone(library, draft) {
+  if (!draft || draft.id === adoptPrId || draft.finish === 'DONE') return false
+  return entry(library, draft.parent || 'default')?.plan.finish === 'DONE'
+}
+
+function expandDraftToDone(library, draft) {
+  if (draft.id === adoptPrId) throw new Error('Adopt PR is a built-in, plan-only workflow and cannot be edited.')
+  if (draft.finish === 'DONE') throw new Error('This workflow already ends at Done.')
+  const next = isBuiltin(draft) ? duplicate(draft) : copy(draft)
+  if (!canContinueDraftToDone(library, draft)) {
+    const parentName = entry(library, next.parent)?.template.name || 'Repository default'
+    throw new Error('The parent workflow (' + parentName + ') stops before Done. Edit ' + parentName + ' to continue to Done.')
+  }
+  next.finish = 'DONE'
+  const result = tidy(next)
+  return { draft: result, plan: layout(library, result) }
+}
+
+export function continueDraftToDone(library, draft) {
+  return expandDraftToDone(library, draft).draft
+}
+
+export function continuationPreview(library, draft, plan) {
+  if (!canContinueDraftToDone(library, draft)) return null
+  try {
+    const { draft: next, plan: expanded } = expandDraftToDone(library, draft)
+    const current = plan?.steps || []
+    const added = expanded.steps.filter(id => !current.includes(id) && !expanded.skips?.some(skip => skip.node === id))
+    return { ok: true, draft: next, plan: expanded, added }
+  } catch (error) {
+    return { ok: false, error: error.message }
+  }
+}
+
+export function repositoryRemovedStages(library, draft = null) {
+  const fromLibrary = library ? entry(library, 'default')?.plan.removed || [] : []
+  const fromDraft = draft?.id === 'default' ? draft.removed || [] : []
+  return unique([...fromLibrary, ...fromDraft])
+}
+
+export function removedStageLock(library, draft, id) {
+  if (!draft) return null
+  if (draft.id === adoptPrId) {
+    return { kind: 'readonly', message: 'Adopt PR is a built-in, plan-only workflow and cannot be edited.' }
+  }
+  if (draft.id === 'default' || (library && repositoryRemovedStages(library, draft).includes(id))) {
+    return { kind: 'repository', message: id + ' is removed by repository policy and cannot be restored.' }
+  }
+  if (library) {
+    const parent = entry(library, draft.parent)?.plan
+    if ((parent?.removed || []).includes(id)) {
+      return { kind: 'inherited', parentId: parent.id, parentName: parent.name,
+        message: id + ' is inherited as removed from ' + parent.name + ' and cannot be restored.' }
+    }
+  }
+  return null
+}
+
+export function canRestoreStage(library, draft, id) {
+  if (!draft || removedStageLock(library, draft, id)) return false
+  return (draft.removed || []).includes(id)
+}
+
+export function restoreStage(draft, id, library = null) {
+  const lock = removedStageLock(library, draft, id)
+  if (lock) throw new Error(lock.message)
+  const next = isBuiltin(draft) ? duplicate(draft) : copy(draft)
+  next.removed = (next.removed || []).filter(stage => stage !== id)
+  return tidy(next)
+}
+
 export const choices = library => library.entries.map(({ plan }) => ({
   id: plan.id, name: plan.name, version: plan.version, finish: plan.finish, scope: plan.scope, digest: plan.digest,
   ...(plan.project_mode ? { project_mode: plan.project_mode } : {}),
@@ -82,15 +178,15 @@ export const choices = library => library.entries.map(({ plan }) => ({
 }))
 
 export function duplicate(template, extend = false) {
+  if (template.id === adoptPrId) throw new Error('Adopt PR is a built-in, plan-only workflow and cannot be copied or extended.')
   const base = isBuiltin(template)
-  const fork = base || extend
-  const keepPresetSettings = base && !extend && template.project_mode
-  const result = { ...copy(template), id: uuid(), parent: extend ? template.id : template.parent, version: 0,
+  const inheritsSource = extend || template.id === 'default'
+  const result = { ...copy(template), id: uuid(), parent: inheritsSource ? template.id : template.parent, version: 0,
     name: base ? 'My workflow' : (template.name.slice(0, 54) + (extend ? ' · Custom' : ' · Copy')),
-    nodes: fork ? [] : copy(template.nodes), settings: fork && !keepPresetSettings ? {} : copy(template.settings),
-    scope: fork ? 'personal' : template.scope }
+    ...(inheritsSource ? { nodes: [], settings: {} } : {}),
+    scope: base || extend ? 'personal' : template.scope }
   // A child inherits its parent's connections, skips and loops; it must not restate them as its own.
-  if (fork) for (const key of ['edges', 'removed', 'loops', 'skips']) delete result[key]
+  if (inheritsSource) for (const key of ['edges', 'removed', 'loops', 'skips']) delete result[key]
   return result
 }
 
@@ -392,6 +488,15 @@ function checkNodeLinks(catalog, nodes) {
 }
 
 function wire(catalog, active, nodes) {
+  if (unique(nodes.map(node => node.id)).length !== nodes.length) {
+    throw new Error('Node IDs must be unique.')
+  }
+  for (const node of nodes) {
+    const allowed = catalog.before?.[node.kind]
+    if (Array.isArray(allowed) && !allowed.includes(node.before)) {
+      throw new Error('Move this node to a supported step before the workflow ends.')
+    }
+  }
   checkNodeLinks(catalog, nodes)
   const dependencies = {}
   const steps = []
@@ -417,6 +522,15 @@ function wire(catalog, active, nodes) {
 export function layout(library, draft) {
   const { catalog } = library
   const parent = draft.id === 'default' ? null : entry(library, draft.parent)?.plan
+  if (draft.id !== 'default') {
+    if (!parent || draft.parent === draft.id || draft.parent === adoptPrId ||
+      (draft.parent !== 'default' && scopes.indexOf(parent.scope) >= scopes.indexOf(draft.scope))) {
+      throw new Error('Choose a parent in a broader scope.')
+    }
+    if (!stages(catalog, parent.finish).includes(draft.finish)) {
+      throw new Error('The parent workflow stops earlier.')
+    }
+  }
   const parentMode = parent?.project_mode
   if (parentMode && draft.project_mode && parentMode !== draft.project_mode) throw new Error('A workflow cannot change its project mode.')
   const projectMode = draft.project_mode || parentMode
@@ -484,7 +598,7 @@ export function sampleLibrary() {
       { node: 'DESC-SYNC', key: 'proof_format', label: 'Proof format', type: 'output_format', limits: { choices: ['bullets', 'checklist'] }, merge: 'pin', additive: false },
       { node: 'DESC-SYNC', key: 'tools', label: 'Registered tools', type: 'tool', limits: { tools: true, read_only: true, max: 4 }, merge: 'union', additive: true }
     ],
-    before: { approval: all, question: all, check: core.slice(3), review: ['VERIFY', 'PUBLISH'], tool: ['VERIFY', 'PUBLISH'], custom: all.slice(2) },
+    before: { approval: all, question: all, check: all.slice(3), review: ['VERIFY', 'PUBLISH'], tool: ['VERIFY', 'PUBLISH'], custom: all.slice(2) },
     tools: [
       { label: 'Test selector', version: '1.2.0', inputs: ['candidate'], outputs: ['tests'],
         capabilities: { network: false, writes: false }, limits: { timeout_seconds: 30, max_output_bytes: 65536 } },
@@ -528,6 +642,11 @@ export function sampleLibrary() {
 export function saveSample(library, draft) {
   if (isBuiltin(draft)) throw new Error('Copy a built-in workflow to edit it.')
   if (draft.parent === adoptPrId) throw new Error('Choose a parent in a broader scope.')
+  const existing = entry(library, draft.id)?.template
+  if (existing && isLossyReparent(library, existing.parent, draft.parent)) {
+    const parentName = entry(library, existing.parent)?.template.name || existing.parent
+    throw new Error('Cannot change parent away from ' + parentName + ' because it would drop inherited constraints. Edit ' + parentName + ' instead.')
+  }
   const saved = { ...copy(draft), version: draft.version + 1 }
   const forms = library.entries.map(e => e.template.id === saved.id ? saved : e.template)
   if (!draft.version) forms.push(saved)

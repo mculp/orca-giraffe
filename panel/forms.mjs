@@ -46,6 +46,97 @@ export function prefer(form, checked, preview) {
   }
 }
 
+export function workspaceLabels(workspaces = []) {
+  const items = workspaces.map(w => ({ w, label: w.name }))
+  const count = () => {
+    const map = new Map()
+    for (const item of items) map.set(item.label, (map.get(item.label) || 0) + 1)
+    return map
+  }
+  let counts = count()
+  for (const item of items) {
+    if (counts.get(item.label) > 1 && item.w.project && item.w.project !== item.w.name) {
+      item.label = item.w.project + ' / ' + item.w.name
+    }
+  }
+  counts = count()
+  for (const item of items) {
+    if (counts.get(item.label) > 1 && item.w.branch) {
+      item.label = item.label + ' (' + item.w.branch + ')'
+    }
+  }
+  counts = count()
+  for (const item of items) {
+    if (counts.get(item.label) > 1) {
+      const tag = item.w.id.length > 8 ? item.w.id.slice(0, 8) : item.w.id
+      item.label = item.label + ' · ' + tag
+    }
+  }
+  return new Map(items.map(item => [item.w.id, item.label]))
+}
+
+export function repositoryOptions(state) {
+  if (state?.preview) return []
+  const workspaces = state?.workspaces || []
+  if (!workspaces.length && !state.pinned && state.target?.kind !== 'none') return []
+  const labels = workspaceLabels(workspaces)
+  const options = []
+  if (state.target?.kind === 'none') {
+    options.push({ value: 'no-repository', label: 'No repository selected', kind: 'none' })
+  }
+  if (state.pinned) {
+    const pinnedLabel = state.pinnedRepo ? 'Pinned in Settings (' + state.pinnedRepo + ')' : 'Pinned in Settings'
+    options.push({ value: '', label: pinnedLabel, kind: 'pinned' })
+  } else if (workspaces.length || state.target?.kind === 'none') {
+    options.push({ value: '', label: 'Follow focused workspace', kind: 'focused' })
+  }
+  for (const w of workspaces) {
+    options.push({ value: w.id, label: labels.get(w.id) || w.name, kind: 'workspace', workspace: w })
+  }
+  return options
+}
+
+export function selectedRepositoryValue(state) {
+  const kind = state?.target?.kind
+  if (kind === 'none') return 'no-repository'
+  if (kind === 'pinned' || kind === 'focused') return ''
+  return state?.activeWorkspace?.id || ''
+}
+
+export function targetSource(state) {
+  if (state?.preview) return null
+  const kind = state?.target?.kind
+  if (!kind || kind === 'none') return null
+  if (kind === 'pinned') return 'Pinned in Settings'
+  const ws = state.activeWorkspace
+  const label = ws ? (workspaceLabels(state.workspaces || []).get(ws.id) || ws.name) : null
+  if (kind === 'selected') return label ? 'Selected workspace · ' + label : 'Selected workspace'
+  if (kind === 'focused') return label ? 'Focused workspace · ' + label : 'Focused workspace'
+  return null
+}
+
+export function deliveryNote(project, workflow, { isPr = false } = {}) {
+  if (isPr || !workflow || workflow.id === adoptPrId) return null
+  const root = (project?.workflows || []).find(w => w.id === 'default')
+  if (!root?.finish) return null
+  if (root.finish !== 'DONE') {
+    const cap = endings[root.finish] || title(root.finish)
+    if (workflow.finish && workflow.finish !== root.finish) {
+      const stop = endings[workflow.finish] || title(workflow.finish)
+      return 'Short workflow template: stops at ' + stop + '. This repository configuration also caps runs at ' + cap + ' (no delivery through Done).'
+    }
+    return 'Repository delivery cap: this repository’s Giraffe config stops runs at ' + cap + ', so delivery through Done is unavailable here.'
+  }
+  if (workflow.finish && workflow.finish !== 'DONE') {
+    const stop = endings[workflow.finish] || title(workflow.finish)
+    const delivery = project.workflows.some(w => w.id === 'giraffe-draft-pr')
+    return 'Short workflow template: this workflow stops at ' + stop + '. ' + (delivery
+      ? 'This repository supports delivery through Done with ' + root.name + '.'
+      : 'The repository does not offer Draft PR. Check whether its configuration permits Publish.')
+  }
+  return null
+}
+
 export function newRun(state, text, selected, options = {}) {
   const project = state.preview ? { ...demo, workflows: choices(state.samples) } : state.project
   const preference = preferenceFor(project, state.preview)
@@ -57,8 +148,9 @@ export function newRun(state, text, selected, options = {}) {
   const pr = pullRequest(resolvedText)
   const issueWorkflow = (options.issueWorkflow && nonPr.find(w => w.id === options.issueWorkflow)) ||
     (selected && nonPr.find(w => w.id === selected)) || preferredWorkflow
-  const workflow = pr ? adopt : ((selected && choicesHere.find(w => w.id === selected)) || preferredWorkflow)
-  return { action: 'review', text: resolvedText, pr, project, workflow, issueWorkflow, ...preference }
+  const workflow = pr ? adopt : issueWorkflow
+  const targetKey = state.target?.key ?? state.targetKey
+  return { action: 'review', text: resolvedText, pr, project, workflow, issueWorkflow, target: targetKey, ...preference }
 }
 
 function updateTarget(form) {
@@ -176,6 +268,16 @@ function stageActive(workflow, id) {
   return true
 }
 
+function publishCapable(project, workflow) {
+  if (!stageActive(workflow, 'PUBLISH')) return false
+  if (workflow?.finish !== 'DONE') return true
+  const workflows = project?.workflows
+  if (!Array.isArray(workflows) || !workflows.length) return true
+  const root = workflows.find(w => w.id === 'default')
+  if (root?.finish === 'DONE' && !workflows.some(w => w.id === 'giraffe-draft-pr')) return false
+  return true
+}
+
 export function workflowChangesSummary(workflow) {
   if (!workflow) return ''
   const parts = []
@@ -188,7 +290,7 @@ export function workflowChangesSummary(workflow) {
 
 // Describe what the selected workflow will actually execute, never promising stages
 // that were removed or skipped in Workflow Studio.
-export function launchExplanation(workflow, { isPr = false, review = false } = {}) {
+export function launchExplanation(workflow, { isPr = false, review = false, project = null } = {}) {
   if (workflow?.finish === 'VERIFY') {
     const hasBuild = stageActive(workflow, 'BUILD')
     const hasVerify = stageActive(workflow, 'VERIFY')
@@ -204,7 +306,7 @@ export function launchExplanation(workflow, { isPr = false, review = false } = {
       : 'Stop after planning. This can spend model budget. No implementation or publication.'
   }
   if (workflow?.finish === 'DONE') {
-    const hasPublish = stageActive(workflow, 'PUBLISH')
+    const hasPublish = publishCapable(project, workflow)
     const postActive = deliveryLabels.filter(([id]) => stageActive(workflow, id)).map(([, label]) => label)
     if (hasPublish && postActive.length) {
       return 'Giraffe will run in the background. It can spend model budget, push a branch, open a draft PR, then continue through ' +
@@ -227,12 +329,13 @@ export function launchExplanation(workflow, { isPr = false, review = false } = {
     : 'Review the issue and commit before starting.'
 }
 
-function target(project, sha, workflow, pr, typedPr) {
+function target(project, sha, workflow, pr, typedPr, state) {
   const account = project.runner === 'claude' ? 'Claude · ' + title(project.model) : 'Scripted'
   const line = (label, content) => el('div', 'between', el('span', 'muted', label), content)
   const commit = el('code', '', short(sha))
   if (sha) commit.title = sha
   const backendLabel = project.backend ? (names[project.backend] || title(project.backend)) : null
+  const sourceLabel = targetSource(state)
   const repo = pr?.repository || project.github_repo
   const ref = pr ? el('div', 'ref', icon('pull'), el('code', '', 'PR #' + pr.number)) :
     typedPr ? el('div', 'ref', icon('pull'), el('code', '', (typedPr.repository ? typedPr.repository + '#' : 'PR #') + typedPr.number)) :
@@ -241,12 +344,13 @@ function target(project, sha, workflow, pr, typedPr) {
   const destinationLine = (!workflow || workflow.finish === 'PUBLISH')
     ? line('Draft into', el('code', '', project.pr_base))
     : workflow.finish === 'DONE'
-      ? (stageActive(workflow, 'PUBLISH') ? line('Deliver into', el('code', '', project.pr_base)) : line('Stop after', 'Done (no PR)'))
+      ? (publishCapable(project, workflow) ? line('Deliver into', el('code', '', project.pr_base)) : line('Stop after', 'Done (no PR)'))
       : line('Stop after', title(workflow.finish))
   return el('section', 'target',
     el('div', 'repository', icon('repo'), el('strong', '', repo)),
     ref,
     el('div', 'details',
+      sourceLabel ? line('Source', sourceLabel) : null,
       pr ? line('PR head', pin(pr.head_ref, pr.head_sha || sha)) : null,
       pr ? line('Compare base', pin(pr.base_ref, pr.base_sha)) : null,
       destinationLine,
@@ -256,10 +360,61 @@ function target(project, sha, workflow, pr, typedPr) {
       project.destination ? line('Destination', wrapped(project.destination)) : null))
 }
 
+function repositorySourceHelp(state) {
+  const kind = state?.target?.kind
+  if (kind === 'pinned') return 'Using the configuration pinned in Giraffe settings.'
+  if (kind === 'selected') {
+    return state.pinned
+      ? 'Using the selected local workspace. Choose Pinned in Settings to return to your settings config.'
+      : 'Using the selected local workspace.'
+  }
+  if (kind === 'focused') return 'Using the focused Orca workspace.'
+  if (kind === 'none') {
+    return state.focusedWorkspace && !state.focusedWorkspace.configured
+      ? 'Focused workspace ' + state.focusedWorkspace.name + ' has no Giraffe configuration.'
+      : 'No repository selected.'
+  }
+  return ''
+}
+
+function repositoryChooser(form, state) {
+  const options = repositoryOptions(state)
+  if (state.preview) return null
+  const rescan = button('compact', 'rescan-repositories', '', 'Rescan workspaces')
+  rescan.disabled = !!form.busy || !!form.pending
+  if (options.length <= 1) return rescan
+  const picker = select('repository', selectedRepositoryValue(state), options.map(o => [o.value, o.label]))
+  picker.id = 'repository'
+  picker.disabled = !!form.busy || !!form.pending
+  const label = el('label', 'caption', 'Change repository')
+  label.htmlFor = picker.id
+  const help = repositorySourceHelp(state)
+  const box = el('div', 'wf-chooser repo-chooser', label, picker, rescan, help ? el('p', 'wf-help', help) : null)
+  box.style.margin = '0 0 18px'
+  return box
+}
+
+function repositoryHint(state) {
+  if (state?.focusedWorkspace && !state.focusedWorkspace.configured && state.workspaces?.length) {
+    return 'The focused workspace (' + state.focusedWorkspace.name + ') has no Giraffe configuration. Choose a configured repository above to start a run.'
+  }
+  if (state?.workspaces?.length) {
+    return 'No repository is selected yet. Choose a configured repository above to start a run.'
+  }
+  if (state?.focusedWorkspace && !state.focusedWorkspace.configured) {
+    return 'The focused workspace (' + state.focusedWorkspace.name + ') has no Giraffe configuration. Add .giraffe/config.yml or config/orca.json to a local Orca workspace, or set optional paths in Settings → Plugins → Giraffe.'
+  }
+  return 'Add .giraffe/config.yml or config/orca.json to a local Orca workspace, or set optional paths in Settings → Plugins → Giraffe. Then return here to start a run.'
+}
+
 function chooser(form) {
   const all = form.project.workflows
-  const items = form.pr ? all.filter(w => w.id === adoptPrId) : all
-  const picker = select('workflow', form.workflow?.id, items.map(w => [w.id, w.name === endings[w.finish] ? w.name : w.name + ' · ' + endings[w.finish]]))
+  const items = all.filter(w => (w.id === adoptPrId) === Boolean(form.pr))
+  const labels = items.map(w => w.name === endings[w.finish] ? w.name : w.name + ' · ' + endings[w.finish])
+  const picker = select('workflow', form.workflow?.id, items.map((w, index) => {
+    const label = labels[index]
+    return [w.id, labels.indexOf(label) === labels.lastIndexOf(label) ? label : `${label} (${w.scope || 'workflow'}: ${w.id})`]
+  }))
   picker.id = 'workflow'
   picker.disabled = !!form.busy || !items.length
   const label = el('label', 'caption', 'Workflow')
@@ -271,7 +426,7 @@ function chooser(form) {
   star.id = 'preferred'
   star.disabled = !!form.busy
   star.checked = form.workflow?.id === form.preferred
-  const preferControl = !form.pr && form.workflow?.id !== adoptPrId && all.length > 1 ?
+  const preferControl = !form.pr && items.length > 1 ?
     el('label', 'wf-prefer', star, 'Use by default for this repository') :
     form.pr && items.length ? el('p', 'wf-help', 'Pull requests run with Adopt PR.') : null
   const missing = !all.length ? el('p', 'notice failed', 'Could not load the workflow library.') :
@@ -309,8 +464,10 @@ function overview(workflow) {
 function launch(form, state) {
   const review = form.plan
   const section = el('div', 'launch')
+  const switcher = repositoryChooser(form, state)
+  if (switcher) section.append(switcher)
   if (!form.project) {
-    section.append(el('p', 'hint', 'Add .giraffe/config.yml or config/orca.json to a local Orca workspace, or set optional paths in Settings → Plugins → Giraffe. Then return here to start a run.'))
+    section.append(el('p', 'hint', repositoryHint(state)))
     return section
   }
   if (review) {
@@ -331,14 +488,16 @@ function launchDetails(form, state) {
   if (review?.project_graph) section.append(previewView(review.project_graph, { showHeading: !review.ticket?.title }))
   if (review?.workflow) section.append(overview(review.workflow))
   const selected = review?.workflow || form.workflow
-  section.append(target(project, review?.base_sha, selected, pr, !review ? form.pr : null))
+  section.append(target(project, review?.base_sha, selected, pr, !review ? form.pr : null, state))
   const changes = workflowChangesSummary(selected)
   if (changes) section.append(el('p', 'explain wf-changes', changes + '.'))
+  const delivery = deliveryNote(project, selected, { isPr })
+  if (delivery) section.append(el('p', 'explain wf-delivery', delivery))
   if (state.preview) section.append(el('p', 'explain', 'Sample data only. Nothing will be launched.'))
   else if (project.dry_run) section.append(el('p', 'explain', isPr ?
     'Dry run only. You can review the pull request, but this configuration prevents a launch.' :
     'Dry run only. You can review the issue, but this configuration prevents a launch.'))
-  else section.append(el('p', 'explain', launchExplanation(selected, { isPr, review: Boolean(review) })))
+  else section.append(el('p', 'explain', launchExplanation(selected, { isPr, review: Boolean(review), project })))
   return section
 }
 
@@ -535,8 +694,11 @@ export function formView(state) {
 export function intent(form) {
   if (form.pending) return form.pending
   const workflow = form.plan?.workflow || form.workflow
-  if (form.action === 'review') return { issue: form.text.trim(), ...(workflow && { workflow_id: workflow.id }) }
-  if (form.action === 'start') return { issue: form.text.trim(), ...(workflow && { workflow_id: workflow.id }), fingerprint: form.plan.fingerprint, request_id: form.plan.request_id }
+  if (form.action === 'review' || form.action === 'start') {
+    const target = form.action === 'review' ? form.target : form.plan.target
+    const subject = { issue: form.text.trim(), ...(workflow && { workflow_id: workflow.id }), ...(target && { target }) }
+    return form.action === 'review' ? subject : { ...subject, fingerprint: form.plan.fingerprint, request_id: form.plan.request_id }
+  }
   if (form.action === 'restore') {
     const ticket = String(form.ticket || '').trim().toUpperCase()
     return { run_id: String(form.run_id || '').trim(), context: String(form.context || '').trim(), ...(ticket ? { ticket } : {}) }
