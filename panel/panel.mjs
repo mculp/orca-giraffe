@@ -642,7 +642,7 @@ async function submit(form) {
   if (state.form !== form) return
   form.busy = false
   if (reply.error) {
-    if ((form.action === 'review' || form.action === 'start') && ['changed', 'configuration', 'workspace'].includes(reply.code) && !state.preview && host) {
+    if ((form.action === 'review' || form.action === 'start') && !form.pending && ['changed', 'configuration', 'workspace'].includes(reply.code) && !state.preview && host) {
       return void handleFormDrift(form, reply)
     }
     failed(form, payload, reply)
@@ -701,6 +701,7 @@ $('notice').onclick = event => {
   if (action === 'switch') return state.preview ? local() : preview()
 }
 async function handleFormDrift(form, reply) {
+  if (!form || form.pending) return
   const previousTarget = form.action === 'start' ? form.plan?.target : form.target
   const savedText = form.text
   const sequence = epoch
@@ -762,7 +763,7 @@ async function switchRepository(value, { inForm = false } = {}) {
     return
   }
   const currentForm = state.form
-  if (!currentForm) return
+  if (!currentForm || currentForm.pending) return
   const savedText = currentForm.text
   reset()
   const sequence = epoch
@@ -907,7 +908,7 @@ $('content').onclick = event => {
   if (action === 'new') return show(newRun(state))
   if (action === 'restore') return show(restoreRun(state))
   if (action === 'studio') return openStudio()
-  if (action === 'rescan-repositories' && host && state.form && !state.form.busy) return void handleFormDrift(state.form, {})
+  if (action === 'rescan-repositories' && host && state.form && !state.form.busy && !state.form.pending) return void handleFormDrift(state.form, {})
   if (action === 'answer-batch') return show(runAction(state, 'answer', 'all'))
   if (['answer', 'approve', 'resume', 'promote', 'cancel', 'sync', 'project_tick'].includes(action)) return show(runAction(state, action, value))
   if (action === 'browse') return browse()

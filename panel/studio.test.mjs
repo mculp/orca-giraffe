@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { reuseFrom, settingsFrom } from './studio-fields.mjs'
 import { adoptPrId, allowedPlacements, canContinueDraftToDone, canRestoreStage, combine, continuationPreview, continueDraftToDone, declared, defaultPlacement, draftToDoneAddedStages, droppedRequirements, duplicate, entry, isBuiltin, isLossyReparent, layout, locate, optionState, prerequisiteChanges, prune, removedStageLock, restoreStage, sampleLibrary, saveSample } from './studio-model.mjs'
+import { Studio } from './studio.mjs'
 import { drawStudio } from './studio-view.mjs'
 
 const child = (library, id, scope, parent, settings) =>
@@ -612,4 +613,41 @@ test('node limits count inherited and own nodes together and disable add control
     assert.equal(insertBefore.disabled, true)
     assert.match(insertBefore.title, /node limit/)
   })
+})
+
+test('shortening a workflow keeps removed stages so continuing to Done does not restore Publish', () => {
+  const initial = sampleLibrary()
+  const base = { ...child(initial, 'no-pub', 'personal', 'default', {}), finish: 'DONE', removed: ['PUBLISH'] }
+  const saved = saveSample(initial, base)
+  const form = {
+    mode: 'meta',
+    editing: entry(saved, 'no-pub').template,
+    library: saved,
+    baseParent: 'default',
+    applied: null,
+    change(next) {
+      this.applied = next
+      return next
+    },
+    errorMessage(message) {
+      throw new Error(message)
+    }
+  }
+  const data = new FormData()
+  data.set('name', 'no-pub')
+  data.set('parent', 'default')
+  data.set('scope', 'personal')
+  data.set('finish', 'VERIFY')
+  Studio.prototype.apply.call(form, data)
+
+  assert.equal(form.applied.finish, 'VERIFY')
+  assert.deepEqual(form.applied.removed, ['PUBLISH'])
+
+  const resaved = saveSample(saved, form.applied)
+  const reopened = entry(resaved, 'no-pub').template
+  assert.deepEqual(reopened.removed, ['PUBLISH'])
+  const extended = continueDraftToDone(resaved, reopened)
+  assert.equal(extended.finish, 'DONE')
+  assert.deepEqual(extended.removed, ['PUBLISH'])
+  assert.ok(!layout(resaved, extended).steps.includes('PUBLISH'))
 })

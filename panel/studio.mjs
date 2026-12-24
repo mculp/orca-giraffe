@@ -376,7 +376,7 @@ export class Studio {
       }
       const active = stages(this.library.catalog, updated.finish)
       if (Object.keys(updated.settings).some(id => !active.includes(id))) return this.errorMessage('Reset settings for later steps before changing the stopping point.')
-      if (updated.removed) updated.removed = updated.removed.filter(id => active.includes(id))
+      // Keep removals beyond the ending so extending the workflow does not restore them.
       return this.change(tidy(updated))
     }
     if (this.mode === 'flow') return this.applyFlow(data)

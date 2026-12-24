@@ -381,11 +381,11 @@ function repositoryChooser(form, state) {
   const options = repositoryOptions(state)
   if (state.preview) return null
   const rescan = button('compact', 'rescan-repositories', '', 'Rescan workspaces')
-  rescan.disabled = !!form.busy
+  rescan.disabled = !!form.busy || !!form.pending
   if (options.length <= 1) return rescan
   const picker = select('repository', selectedRepositoryValue(state), options.map(o => [o.value, o.label]))
   picker.id = 'repository'
-  picker.disabled = !!form.busy
+  picker.disabled = !!form.busy || !!form.pending
   const label = el('label', 'caption', 'Change repository')
   label.htmlFor = picker.id
   const help = repositorySourceHelp(state)
