@@ -107,22 +107,25 @@ function removedStages(studio) {
   const { draft, library } = studio
   const active = stages(library.catalog, draft.finish)
   const parent = draft.id === 'default' ? null : entry(library, draft.parent)?.plan
-  const all = [...new Set([...(parent?.removed || []), ...(draft.removed || [])])].filter(id => active.includes(id))
+  const own = draft.removed || []
+  const all = [...new Set([...(parent?.removed || []), ...own])]
+    .filter(id => active.includes(id) || (own.includes(id) && !removedStageLock(library, draft, id)))
   if (!all.length) return null
   const box = el('section', 'wf-removed', el('strong', 'caption', 'Removed stages'))
   for (const id of all) {
     const lock = removedStageLock(library, draft, id)
+    const label = active.includes(id) ? title(id) : title(id) + ' · Beyond ending'
     if (!lock) {
-      box.append(el('div', 'between', el('span', '', title(id)),
+      box.append(el('div', 'between', el('span', '', label),
         button('compact', 'restore-stage', id, icon('undo'), 'Restore')))
     } else if (lock.kind === 'repository') {
-      box.append(el('div', 'between', el('span', 'wf-locked', title(id)),
+      box.append(el('div', 'between', el('span', 'wf-locked', label),
         el('span', 'wf-locked', 'Set in repository configuration')))
     } else if (lock.kind === 'inherited') {
-      box.append(el('div', 'between', el('span', 'wf-locked', title(id) + ' · Inherited'),
+      box.append(el('div', 'between', el('span', 'wf-locked', label + ' · Inherited'),
         lock.parentId && lock.parentId !== 'default' ? button('compact', 'load', lock.parentId, icon('arrow'), 'Open parent') : null))
     } else {
-      box.append(el('div', 'between', el('span', '', title(id))))
+      box.append(el('div', 'between', el('span', '', label)))
     }
   }
   return box

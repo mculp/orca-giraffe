@@ -650,4 +650,26 @@ test('shortening a workflow keeps removed stages so continuing to Done does not 
   assert.equal(extended.finish, 'DONE')
   assert.deepEqual(extended.removed, ['PUBLISH'])
   assert.ok(!layout(resaved, extended).steps.includes('PUBLISH'))
+
+  withFakeDom(({ makeNode }) => {
+    const root = renderStudio(makeNode, resaved, reopened, { plan: layout(resaved, reopened) })
+    const removedBox = root.querySelector('.wf-removed')
+    assert.ok(removedBox, 'dormant owned removal is visible')
+    assert.match(removedBox.textContent, /Publish · Beyond ending/)
+    const restoreBtn = removedBox.querySelector('[data-action="restore-stage"]')
+    assert.equal(restoreBtn.dataset.value, 'PUBLISH')
+  })
+
+  const restoredDormant = restoreStage(reopened, 'PUBLISH', resaved)
+  assert.equal(restoredDormant.finish, 'VERIFY')
+  assert.deepEqual(restoredDormant.removed || [], [])
+
+  const parentKeepingPublish = { ...child(resaved, 'team-pub', 'project', 'default', {}), finish: 'DONE' }
+  const withParent = saveSample(resaved, parentKeepingPublish)
+  const inheritedLib = saveSample(withParent, { ...child(withParent, 'team-rem', 'project', 'default', {}), finish: 'DONE', removed: ['PUBLISH'] })
+  const childOfRemoved = { ...child(inheritedLib, 'child-rem', 'personal', 'team-rem', {}), finish: 'VERIFY' }
+  withFakeDom(({ makeNode }) => {
+    const root = renderStudio(makeNode, inheritedLib, childOfRemoved, { plan: layout(inheritedLib, childOfRemoved) })
+    assert.equal(root.querySelector('.wf-removed'), null)
+  })
 })
