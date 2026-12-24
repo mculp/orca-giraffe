@@ -304,8 +304,22 @@ export async function projectFromOrca(reference, signal) {
   }
 }
 
+// What the engine says when a scope ruling inside an answer cannot be used. These name only the ticket's own clauses
+// and the text just typed, so the person can correct the answer. Every other message keeps its generic wording.
+const ANSWER_PROBLEM = /^(?:unknown scope clause |unknown alternative |use scope choose CLAUSE |scope directives (?:require|need) |one scope directive per clause )/
+
+export function answerProblem(message) {
+  if (typeof message !== 'string' || !ANSWER_PROBLEM.test(message)) return null
+  const text = message
+    .replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, ' ')
+    .replace(/(^|[\s("'`:;,=])(?:~|\/[^\s\/),;"'`]+)\/[^\s),;"'`]*/g, '$1<path>')
+    .replace(/\s+/g, ' ').trim()
+  const line = text.length > 600 ? text.slice(0, 599).trimEnd() + '…' : text
+  return line.charAt(0).toUpperCase() + line.slice(1) + (/[.…]$/.test(line) ? '' : '.')
+}
+
 // Never forward stdout diagnostics, the command line, host paths or stderr.
-function refusal(error, fallback) {
+function refusal(error, fallback, action) {
   if (error.code === 'ENOENT' || error.code === 'EACCES') return failure('executable')
   if (error.killed) return failure(fallback === 'unknown' ? 'unknown' : 'timeout')
   let details
@@ -320,12 +334,15 @@ function refusal(error, fallback) {
   }
   if (Object.hasOwn(messages, details?.code)) return failure(details.code)
   const message = details?.error || ''
+  const problem = action === 'answer' && answerProblem(message)
+  if (problem) return { code: 'invalid', error: problem }
   if (/^stale revision|stale candidate|candidate mismatch/i.test(message)) return failure('stale')
   if (/^state was not stored:/i.test(message)) return failure('sensitive')
   if (/^request interrupted/.test(message)) return failure('interrupted')
   if (/^request ID already used/.test(message)) return failure('conflict')
+  if (/^(?:invalid|ambiguous) option:/.test(message)) return failure('version')
   if (/already exists\b/i.test(message)) return failure('init_exists')
-  if (/^(?:--(?:extra-turns|keep-edits|discard-edits)|a human approval needs|an answer cannot be empty|at least one answer is required|duplicate question)/i.test(message)) return failure('invalid')
+  if (/^(?:--(?:extra-turns|keep-edits|discard-edits|max-build-attempts|max-model-calls|max-run-seconds)|a human approval needs|an answer cannot be empty|at least one answer is required|duplicate question)/i.test(message)) return failure('invalid')
   if (/^(this run already|no open question|run cancelled|a published run)/i.test(message)) return failure('unavailable')
   return failure(fallback)
 }
@@ -340,9 +357,9 @@ export function controllerEnvironment(ruby, query, source = process.env, options
     : reading(query?.action) || ['save_workflow', 'init_write'].includes(query?.action) ? [] : credentials
   if (options.bundled) {
     const libDirs = options.libDirs || bundledPaths().libDirs
-    return environment(ruby, ['SHELL', ...extra], source, { rubylib: libDirs })
+    return environment(ruby, ['SHELL', 'GIRAFFE_PACK_PATH', ...extra], source, { rubylib: libDirs })
   }
-  return environment(ruby, ['GEM_HOME', 'GEM_PATH', 'SHELL', 'BUNDLE_PATH', ...extra], source)
+  return environment(ruby, ['GEM_HOME', 'GEM_PATH', 'SHELL', 'BUNDLE_PATH', 'GIRAFFE_PACK_PATH', ...extra], source)
 }
 
 export function controllerOptions(action, signal, query) {
@@ -354,7 +371,35 @@ export function controllerOptions(action, signal, query) {
   return { timeout: 60000 }
 }
 
+export const resumeCaps = { max_build_attempts: 20, max_model_calls: 500, max_run_seconds: 86400 }
+const raisesCaps = query => query?.action === 'resume' && Object.keys(resumeCaps).some(key => query[key] !== undefined)
+
+// The engine's JSON control request ignores the run limits; only its resume command records them.
+export function resumeArguments(query, config) {
+  const flags = ['--config', config, '--background', '--request-id', query.request_id, '--expected-revision', String(query.revision)]
+  if (query.keep_edits) flags.push('--keep-edits')
+  if (query.discard_edits) flags.push('--discard-edits')
+  for (const key of ['extra_turns', ...Object.keys(resumeCaps)]) {
+    if (query[key] !== undefined) flags.push('--' + key.replaceAll('_', '-'), String(query[key]))
+  }
+  return ['resume', query.id, ...flags]
+}
+
 export async function execute(paths, query, args, signal) {
+  if (raisesCaps(query)) {
+    if (!paths.configPath) return failure('configuration')
+    // The command does not apply the control request's admission rules, so check them against a fresh snapshot. A newer
+    // revision passes through: the engine then replays this request's receipt or reports the run as changed.
+    const seen = await run(paths, { action: 'observe', id: query.id }, [], signal)
+    if (seen?.error) return seen
+    const { revision, actions = [] } = seen.run || {}
+    if (!actions.length) return failure('unavailable')
+    if (revision === query.revision && !actions.includes('resume')) return failure('unavailable')
+  }
+  return run(paths, query, args, signal)
+}
+
+async function run(paths, query, args, signal) {
   const bundled = bundledPaths()
   const useBundled = !paths.giraffePath || paths.giraffePath === bundled.cli
   const cli = paths.giraffePath || (bundled.available ? bundled.cli : '')
@@ -372,14 +417,16 @@ export async function execute(paths, query, args, signal) {
   }
 
   const runOnce = async rubyBin => {
+    const command = raisesCaps(query)
     const argv = initAction ? ['control'] :
+      command ? resumeArguments(query, config) :
       config ? ['control', '--config', config] :
         query.action === 'restore' ? ['restore', query.run_id, '--context', query.context, ...(query.ticket ? ['--ticket', query.ticket] : []), '--destination', join(root, 'restored', query.run_id)] :
           [query.action, ...args, '--runs-dir', root]
     if (rubyBin) argv.unshift(cli)
     const env = controllerEnvironment(rubyBin || null, query, process.env, useBundled ? { bundled: true, libDirs: bundled.libDirs } : {})
     const result = await invoke(rubyBin || cli, argv, env, {
-      ...controllerOptions(query.action, signal, query), body: config || initAction ? query : undefined
+      ...controllerOptions(query.action, signal, query), body: !command && (config || initAction) ? query : undefined
     })
     if (Buffer.byteLength(JSON.stringify(result)) > 950000) return failure('large')
     return result
@@ -402,6 +449,6 @@ export async function execute(paths, query, args, signal) {
       }
       return refused
     }
-    return refusal(error, !checking ? 'unknown' : query.action === 'observe' && query.id ? 'read' : 'configuration')
+    return refusal(error, !checking ? 'unknown' : query.action === 'observe' && query.id ? 'read' : 'configuration', query.action)
   }
 }

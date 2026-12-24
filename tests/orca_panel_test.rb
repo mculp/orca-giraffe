@@ -778,6 +778,13 @@ check = <<~'HTML'
       fits()
     }
   </script>
+HTML
+
+# Switching repositories, setting one up beside a configured one, and exporting a workflow. Replies are held back one at
+# a time, so what is on screen while a repository loads can be checked.
+repositories = File.read(File.expand_path("fixtures/panel_repositories.html", __dir__), encoding: "UTF-8")
+
+runner = <<~'HTML'
   <script type="module">
     const pageErrors = []
     window.addEventListener('error', e => pageErrors.push(e.message || 'error'))
@@ -807,24 +814,32 @@ Dir.mktmpdir("giraffe-panel") do |dir|
   end
   panel_dir = File.directory?("panel") ? "panel" : "plugins/giraffe/panel"
   FileUtils.cp_r(panel_dir, dir)
-  page = File.join(dir, "panel/index.html")
-  File.write(page, File.read(page, encoding: "UTF-8").sub(%r{<script type="module".*?</script>}) { check }, encoding: "UTF-8")
-  [[270, 844], [1280, 800]].each do |width, height|
-    wrapper = File.join(dir, "test-#{width}x#{height}.html")
-    profile = File.join(dir, "profile-#{width}x#{height}")
-    # The panel reports directly when its last assertion settles. Sampling it
-    # on a timer in the parent can miss a late module import in the frame.
-    File.write(wrapper, "<!doctype html><body><iframe src=\"panel/index.html\" width=\"#{width}\" height=\"#{height}\"></iframe>", encoding: "UTF-8")
-    flags = %W[--headless=new --mute-audio --disable-gpu --no-first-run --no-default-browser-check --user-data-dir=#{profile}
-               --allow-file-access-from-files --virtual-time-budget=6000 --dump-dom]
-    begin
-      dom, errors, status = ScreenFit.run_chrome([*flags, "file://#{wrapper}"])
-    rescue ScreenFit::TimeoutError => e
-      abort("Chrome timed out at #{width}x#{height}: #{e.message}")
-    end
-    abort("Chrome failed at #{width}x#{height}: #{errors}") unless status&.success?
-    result = dom[/<body data-result="(.*?)">/, 1]
-    abort("Orca panel check failed at #{width}x#{height}: #{result || 'no response from the frame'}") unless result == "pass"
+  index = File.read(File.join(dir, "panel/index.html"), encoding: "UTF-8")
+  pages = {"index" => check, "repositories" => repositories}
+  pages.each do |name, script|
+    File.write(File.join(dir, "panel/#{name}.html"), index.sub(%r{<script type="module".*?</script>}) { script + runner }, encoding: "UTF-8")
   end
-  puts "ok: 270x844 and 1280x800 Orca panels support inspection, artifact reads, Studio, preview, launch, retry, answers, approval, resume, cancellation, Adopt PR and delivered completion with 0 console/page errors"
+  jobs = pages.keys.product([[270, 844], [1280, 800]]).map do |name, (width, height)|
+    Thread.new do
+      label = "#{name} #{width}x#{height}"
+      wrapper = File.join(dir, "test-#{name}-#{width}x#{height}.html")
+      profile = File.join(dir, "profile-#{name}-#{width}x#{height}")
+      # The panel reports directly when its last assertion settles. Sampling it
+      # on a timer in the parent can miss a late module import in the frame.
+      File.write(wrapper, "<!doctype html><body><iframe src=\"panel/#{name}.html\" width=\"#{width}\" height=\"#{height}\"></iframe>", encoding: "UTF-8")
+      flags = %W[--headless=new --mute-audio --disable-gpu --no-first-run --no-default-browser-check --user-data-dir=#{profile}
+                 --allow-file-access-from-files --virtual-time-budget=6000 --dump-dom]
+      begin
+        dom, errors, status = ScreenFit.run_chrome([*flags, "file://#{wrapper}"])
+      rescue ScreenFit::TimeoutError => e
+        next "Chrome timed out at #{label}: #{e.message}"
+      end
+      next "Chrome failed at #{label}: #{errors}" unless status&.success?
+      result = dom[/<body data-result="(.*?)">/, 1]
+      "Orca panel check failed at #{label}: #{result || 'no response from the frame'}" unless result == "pass"
+    end
+  end
+  failures = jobs.filter_map(&:value)
+  abort(failures.join("\n")) if failures.any?
+  puts "ok: 270x844 and 1280x800 Orca panels support inspection, artifact reads, Studio, preview, launch, retry, answers, approval, resume, cancellation, Adopt PR, delivered completion, repository switching, setup and workflow export with 0 console/page errors and OFF_SCREEN_COUNT=0"
 end

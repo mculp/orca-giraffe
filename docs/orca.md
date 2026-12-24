@@ -127,6 +127,11 @@ want to change. Set absolute paths under **Settings → Plugins → Giraffe**.
 | Ruby executable | Optional absolute path to Ruby 3.4+ with `json_schemer` available. Useful when Orca has a different PATH. |
 | Read-only runs directory | With the configuration field empty, use the executable and this directory to inspect journals only. |
 
+If only some of your open workspaces are configured, open the repository list in
+the header or in **New run** and choose **Set up** beside the one you want.
+Setup shows the files it will write before it writes them, with any warnings,
+such as a `.gitignore` that hides the new configuration.
+
 From a `giraffe-rb` source checkout, the following commands print the executable
 paths and check the configuration without creating a run. Substitute your
 configuration path.
@@ -206,7 +211,9 @@ recorded artifacts available.
 
 - **Answer** saves one response. Leave out credentials. Answer every open
   question, then select **Resume** and confirm to continue. Saving an answer
-  alone cannot spend model budget. The form holds your draft while open.
+  alone cannot spend model budget. The form holds your draft while open. If
+  Giraffe cannot use an answer, such as one that names an unknown scope clause,
+  the panel shows its reason and you can correct the answer.
 - **Review approval** shows the exact verified commit, the diff summary and
   verification digest/evidence the controller recorded (missing items are said to be
   missing). **Approve step** records your decision for that candidate and gate.
@@ -257,7 +264,11 @@ recorded artifacts available.
   and review artifacts, and links to **Artifacts** and **Activity**. It explains
   how to inspect the worktree, fix code or configuration and **Resume**, or
   cancel and start a fresh run when the frozen configuration must change.
-  Resuming keeps the journal, worktree and artifacts.
+  Resuming keeps the journal, worktree and artifacts. A run stopped at
+  its model-call, build-attempt or run-time limit needs a higher one first. The
+  guide shows the `giraffe resume` command that raises it. The worker's
+  `runs.resume` request accepts the same three limits, but the panel has no
+  field for them.
 - **Artifacts** shows hashes, origins and the candidate each record covers.
   Earlier results are marked stale. Select [View artifact](#read-an-artifact)
   to read a filtered preview. Live refresh pauses during the read and resumes

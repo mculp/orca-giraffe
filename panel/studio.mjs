@@ -1,5 +1,6 @@
-import { adoptPrId, continuationPreview, copy, declared, defaultPlacement, duplicate, entry, isBuiltin, isLossyReparent, kinds, layout, locate, prerequisiteChanges, prune, restoreStage, saveSample, scopes, stages, tidy, uuid } from './studio-model.mjs'
+import { adoptPrId, continuationPreview, copy, declared, defaultPlacement, duplicate, entry, isBuiltin, isLossyReparent, kinds, layout, locate, prerequisiteChanges, prune, restoreStage, saveSample, scopes, stages, tidy, uuid, writable } from './studio-model.mjs'
 import { drawStudio, wire } from './studio-view.mjs'
+import { ExportError, exportChoices } from './workflow-yaml.mjs'
 import { annotate, optionsFrom, reuseFrom, settingsFrom, toolFrom } from './studio-fields.mjs'
 
 export class Studio {
@@ -30,9 +31,9 @@ export class Studio {
     void this.open()
   }
 
-  async request(name, input = {}) {
+  async request(name, input = {}, timeoutMs = 20000) {
     let reply
-    try { reply = await this.host.request('runs.' + name, this.repositoryKey ? { ...input, target: this.repositoryKey } : input, { timeoutMs: 20000 }) }
+    try { reply = await this.host.request('runs.' + name, this.repositoryKey ? { ...input, target: this.repositoryKey } : input, { timeoutMs }) }
     catch { throw new Error('Could not reach Giraffe. Check the library before saving again.') }
     if (reply?.error) throw Object.assign(new Error(reply.error), { code: reply.code, location: reply.location })
     return reply
@@ -67,7 +68,7 @@ export class Studio {
     }
   }
 
-  load(id) {
+  load(id, mode = 'diagram') {
     const record = entry(this.library, id) || this.library.entries[0]
     this.id = record.template.id
     this.draft = copy(record.template)
@@ -81,7 +82,7 @@ export class Studio {
     this.invalid = null
     this.changes = []
     this.token = (this.token || 0) + 1
-    this.show('diagram')
+    this.show(mode)
   }
 
   get dirty() { return JSON.stringify(this.draft) !== this.original }
@@ -155,11 +156,66 @@ export class Studio {
     this.draft = next
   }
 
+  // Every choice comes from the saved workflow, so there is nothing to export while the draft has changes.
+  async openExport() {
+    this.exporting = { choices: null, kind: 'workflow', step: 'choose', saved: null, copied: null, error: null }
+    this.busy = true
+    this.show('export')
+    const { exporting } = this
+    try {
+      const reply = this.preview ? { revision: null, choices: exportChoices(this.library, this.draft.id, { builtin: isBuiltin }) }
+        : await this.request('export_workflow', { id: this.draft.id }, 30000)
+      const usable = reply.choices.find(choice => !choice.error) || reply.choices[0]
+      Object.assign(exporting, { choices: reply.choices, revision: reply.revision, kind: usable.kind })
+    } catch (error) {
+      if (!(error instanceof ExportError) && this.preview) throw error
+      exporting.error = error.message
+    }
+    finally {
+      this.busy = false
+      if (this.exporting === exporting) this.show('export')
+    }
+  }
+
+  async saveExport() {
+    const { exporting } = this
+    const choice = exporting.choices.find(item => item.kind === exporting.kind)
+    if (this.preview || choice.error) return
+    Object.assign(exporting, { error: null, busy: true })
+    this.busy = true
+    drawStudio(this)
+    try {
+      const reply = await this.request('export_workflow',
+        { id: this.draft.id, destination: choice.kind, revision: exporting.revision }, 45000)
+      this.library = reply.library
+      if (reply.target) this.repositoryKey = reply.target
+      // The repository workflow now does this work; the saved copy would add its steps on top of it.
+      this.load(choice.kind === 'config' ? 'default' : this.draft.id, 'export')
+      Object.assign(exporting, { step: 'saved', saved: reply.path })
+    } catch (error) {
+      Object.assign(exporting, { step: 'choose', error: error.message })
+    } finally {
+      exporting.busy = false
+      this.busy = false
+      if (this.root.isConnected) this.show('export')
+    }
+  }
+
+  async copyExport() {
+    const { exporting } = this
+    const { yaml } = exporting.choices.find(item => item.kind === exporting.kind)
+    try {
+      await navigator.clipboard.writeText(yaml)
+      exporting.copied = 'done'
+    } catch { exporting.copied = 'failed' }
+    if (this.mode === 'export' && this.exporting === exporting) drawStudio(this)
+  }
+
   get readOnly() { return this.draft?.id === adoptPrId }
 
   writable() {
     if (this.readOnly) throw new Error('Adopt PR is a built-in, plan-only workflow and cannot be edited.')
-    return isBuiltin(this.draft) ? duplicate(this.draft) : copy(this.draft)
+    return writable(this.library, this.draft)
   }
 
   action(name, value) {
@@ -212,6 +268,17 @@ export class Studio {
           return this.errorMessage(error.message)
         }
       }
+      case 'export': return void this.openExport()
+      case 'export-copy': return void this.copyExport()
+      case 'export-save': {
+        Object.assign(this.exporting, { step: 'confirm', error: null })
+        drawStudio(this)
+        const confirm = this.root.querySelector('[data-action="export-confirm"]')
+        confirm?.scrollIntoView({ block: 'nearest' })
+        return confirm?.focus({ preventScroll: true })
+      }
+      case 'export-cancel': this.exporting.step = 'choose'; return drawStudio(this)
+      case 'export-confirm': return void this.saveExport()
       case 'use': return this.exit(true)
       case 'save': return this.save()
       case 'recover': return this.recover()
@@ -317,6 +384,12 @@ export class Studio {
   }
 
   updateFields(input) {
+    if (this.mode === 'export' && input.name === 'destination') {
+      Object.assign(this.exporting, { kind: input.value, step: 'choose', copied: null, error: null })
+      drawStudio(this)
+      this.root.querySelector('[name=destination]:checked')?.focus()
+      return
+    }
     if (this.mode === 'core' && input.name?.startsWith('opt:')) return this.refresh(input)
     if (!['before', 'scope', 'parent', 'finish', 'tool'].includes(input.name)) return
     const data = new FormData(input.form)

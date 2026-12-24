@@ -36,7 +36,7 @@ retains superseded attempts.
 
 | Stop after | Completed work | Run status |
 | --- | --- | --- |
-| Plan only | Triage, Worktree, Investigate, Reproduce and Plan. No Build or publication. | `planned` |
+| Plan only | Triage, Worktree, Reproduce and Plan. No Build or publication. | `planned` |
 | Local verification | The above, then Build and Verify. The candidate stays in its worktree. | `verified` |
 | Draft PR | The verified candidate is pushed and a draft PR is opened. | `draft_pr` |
 | Deliver through CI and review | The above, then CI Watch, Bot Feedback, Validate, Review App, Desc Sync and Done on the same graph. | `delivered` |
@@ -45,6 +45,20 @@ retains superseded attempts.
 after Publish and marks the run delivered when Done passes. Use the built-in
 **Draft PR** preset to end as soon as the draft opens. A repository that pins an
 earlier ending limits which endings its derived workflows can use.
+
+### Research before Plan
+
+**Investigate** is skipped by default, because Plan researches the repository
+itself. Studio shows the step as skipped with that reason. To run it, open the
+step and turn it on, or start from the built-in **Deep Investigate** preset. In
+a configuration file, set it under `workflow.settings`:
+
+```yaml
+workflow:
+  settings:
+    INVESTIGATE:
+      enabled: true
+```
 
 ### Built-in project presets
 
@@ -332,6 +346,37 @@ before publication. Merge these fields into the configuration file. Omit
   }
 }
 ```
+
+## Workflow files in the repository
+
+Giraffe also reads one workflow per `.yml` file from the `workflows/` folder
+beside the configuration, normally `.giraffe/workflows/`. A configuration can
+name a shared one with `extends:`, and the `workflows/` folder beside each
+shared configuration is read too. Studio lists these with **Workflow file** and
+keeps them read-only. Editing one starts a copy.
+
+```yaml
+# .giraffe/config.yml
+extends: ../shared-pack/config.yml
+github_repo: example/storefront
+```
+
+To share a workflow you built in Studio, save it, then choose **Export to
+repository**. Pick one of two destinations:
+
+| Destination | What it writes |
+| --- | --- |
+| Workflow file | A new file in `.giraffe/workflows/`. Existing files are never overwritten. |
+| Repository workflow | Replaces the `workflow` block in `.giraffe/config.yml`, which every template inherits. |
+
+The panel shows the exact YAML first. **Copy YAML** changes nothing on disk.
+**Save to repository** asks you to confirm, and Giraffe checks the result before
+it counts. A refused export leaves the repository as it was. Commit the file
+yourself. Replacing the repository workflow needs a configuration written as
+block YAML that does not take its workflow from a shared one. Export a workflow
+file in other cases.
+
+From a terminal, `scripts/export-studio-yaml.mjs` renders the same YAML.
 
 ## Move a template between configurations
 

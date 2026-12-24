@@ -233,6 +233,7 @@ test('New Run and Review Run forms describe only active stages and accurately re
     ...entry(library, 'default').template,
     id: 'lean-delivery', name: 'Lean delivery', scope: 'personal', version: 2, finish: 'DONE',
     removed: ['REPRODUCE', 'VALIDATE', 'REVIEW-APP'],
+    settings: { INVESTIGATE: { enabled: true } },
     skips: [{ node: 'BOT-FEEDBACK', reason: 'No review bot on repo' }]
   })
 

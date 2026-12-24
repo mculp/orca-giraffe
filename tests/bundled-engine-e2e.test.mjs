@@ -111,7 +111,7 @@ test('bundled Project Stack + CostSplit + Workflows::Projection render cleanly i
       "store" => "local",
       "checks" => [["true"]]
     }
-    preset = Giraffe::Workflows::Library.new(cfg).resolve("giraffe-project-stack")
+    preset = Giraffe::Workflows::Library.new(Giraffe::Config.new(Giraffe::Config::DEFAULTS.merge(cfg), omitted: %w[spec_command])).resolve("giraffe-project-stack")
     wf = Giraffe::Workflows::Projection.summary_of(preset, kind: "project")
     cost = Giraffe::CostSplit.totals(
       [
@@ -386,7 +386,7 @@ test('bundled bin/giraffe runs --json feeds browser() with project, parent, cost
       proto_child_id = "20000000-0000-4000-8000-000000000002"
       legacy_id = "30000000-0000-4000-8000-000000000001"
 
-      lib = Giraffe::Workflows::Library.new(base_cfg)
+      lib = Giraffe::Workflows::Library.new(Giraffe::Config.new(Giraffe::Config::DEFAULTS.merge(base_cfg.except("workflow_tools")), omitted: %w[spec_command]))
       stack_wf = lib.resolve("giraffe-project-stack")
       proto_wf = lib.resolve("giraffe-project-prototype")
       base_wf = lib.resolve("default")

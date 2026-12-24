@@ -1262,7 +1262,8 @@ test('zero-config empty settings {} discovers config/orca.json and runs observe,
     runner: 'scripted',
     script: 'script.json',
     checks: [['true']],
-    spec_command: ['ruby', '{spec}']
+    spec_command: ['ruby', '{spec}'],
+    workflow: { settings: { INVESTIGATE: { enabled: true } } }
   }, null, 2))
   writeFileSync(join(repo, 'config/script.json'), JSON.stringify({
     triage: [{

@@ -43,7 +43,7 @@ function checkTool(catalog, node, nodes) {
 export const builtins = {
   TRIAGE: ['issue', 'Read the issue and record the outcomes this change must deliver.'],
   WORKTREE: ['branch', 'Create a branch in an isolated checkout at the reviewed commit.'],
-  INVESTIGATE: ['search', 'Investigate the ticket, prior art and codebase from three perspectives.'],
+  INVESTIGATE: ['search', 'Investigate the ticket, prior art and codebase from three perspectives. Off by default: Plan researches the repository.'],
   REPRODUCE: ['repro', 'Reproduce reported defects. Record why reproduction is unnecessary for a feature.'],
   PLAN: ['list', 'Plan the implementation and map each outcome to a test.'],
   BUILD: ['code', 'Write changes, run checks, review the candidate and address findings. Only Build may edit code.'],
@@ -67,12 +67,15 @@ export function uuid() {
 }
 
 export const adoptPrId = 'adopt-pr'
-export const builtinIds = ['default', 'giraffe-draft-pr', 'giraffe-project-prototype', 'giraffe-project-stack']
+export const builtinIds = ['default', 'giraffe-draft-pr', 'giraffe-deep-investigate', 'giraffe-project-prototype', 'giraffe-project-stack']
 export const draftToDoneAddedStages = ['CI-WATCH', 'BOT-FEEDBACK']
 
 export const copy = value => JSON.parse(JSON.stringify(value))
 export const entry = (library, id) => library.entries.find(item => item.template.id === id)
 export const isBuiltin = template => template.id === adoptPrId || (builtinIds.includes(template.id) && template.scope === 'repository')
+// The server refuses to save over a built-in or file-backed workflow, so editing one starts a copy.
+export const isFileBacked = (library, template) => !!library && entry(library, template.id)?.read_only === true
+export const writable = (library, template) => isBuiltin(template) || isFileBacked(library, template) ? duplicate(template) : copy(template)
 export const stages = (catalog, finish) => catalog.stages.slice(0, catalog.stages.indexOf(finish) + 1)
 
 export function allowedPlacements(catalog, plan, kind) {
@@ -106,7 +109,7 @@ export function canContinueDraftToDone(library, draft) {
 function expandDraftToDone(library, draft) {
   if (draft.id === adoptPrId) throw new Error('Adopt PR is a built-in, plan-only workflow and cannot be edited.')
   if (draft.finish === 'DONE') throw new Error('This workflow already ends at Done.')
-  const next = isBuiltin(draft) ? duplicate(draft) : copy(draft)
+  const next = writable(library, draft)
   if (!canContinueDraftToDone(library, draft)) {
     const parentName = entry(library, next.parent)?.template.name || 'Repository default'
     throw new Error('The parent workflow (' + parentName + ') stops before Done. Edit ' + parentName + ' to continue to Done.')
@@ -164,7 +167,7 @@ export function canRestoreStage(library, draft, id) {
 export function restoreStage(draft, id, library = null) {
   const lock = removedStageLock(library, draft, id)
   if (lock) throw new Error(lock.message)
-  const next = isBuiltin(draft) ? duplicate(draft) : copy(draft)
+  const next = writable(library, draft)
   next.removed = (next.removed || []).filter(stage => stage !== id)
   return tidy(next)
 }
@@ -297,6 +300,17 @@ export function droppedRequirements(catalog, plan) {
   const gone = [...(plan.removed || []), ...(plan.skips || []).map(skip => skip.node)]
   return (catalog.requirements || []).filter(req => plan.steps.includes(req.stage) && !gone.includes(req.stage) &&
     req.producers.length && req.producers.every(id => gone.includes(id)))
+}
+// Skips the engine adds unless a workflow asks for the stage: with an option on it, or a node placed before it.
+export const defaultSkip = (catalog, skip) => (catalog.default_skips || []).some(entry => entry.node === skip.node && entry.reason === skip.reason)
+const authored = (catalog, skips = []) => skips.filter(skip => !defaultSkip(catalog, skip))
+function defaultSkips(catalog, form, settings) {
+  const dropped = [...(form.removed || []), ...(form.skips || []).map(skip => skip.node)]
+  return (catalog.default_skips || []).filter(({ node, requested }) => {
+    const options = settings[node] || {}
+    const asked = options.enabled !== false && (requested || Object.keys(options).length > 0 || form.nodes.some(item => item.before === node))
+    return !asked && !dropped.includes(node)
+  }).map(({ node, reason }) => ({ node, reason }))
 }
 // Conditional gates are scheduled with their target; the policy decides at run time whether they execute.
 const gatesOf = (catalog, finish) => (catalog.conditional_gates || {})[finish] || []
@@ -453,7 +467,7 @@ function originsOf(catalog, form, parent, graph) {
     nodes: Object.fromEntries(form.nodes.map(node => [node.id, tag(parent?.nodes.some(n => n.id === node.id))])),
     steps: Object.fromEntries(graph.steps.map(id => [id, tag(parent?.lineage?.length && parent.steps.includes(id))])),
     edges: Object.entries(graph.dependencies).flatMap(([to, deps]) => deps.map(from => ({ from, to, origin: tag(oldEdges.includes(from + '>' + to)) }))),
-    skips: Object.fromEntries((form.skips || []).map(skip => [skip.node, tag(parent?.skips?.some(p => p.node === skip.node))])),
+    skips: Object.fromEntries((form.skips || []).map(skip => [skip.node, tag(authored(catalog, parent?.skips).some(p => p.node === skip.node))])),
     loops: Object.fromEntries((form.loops || []).map(loop => [loop.trigger, tag(parent?.loops?.some(p => p.trigger === loop.trigger))]))
   }
 }
@@ -553,15 +567,20 @@ export function layout(library, draft) {
   const parentSkipNodes = (parent?.skips || []).filter(entry => active.includes(entry.node)).map(entry => entry.node)
   const keptSkips = parent?.lineage?.length ? (draft.skips || []).filter(entry => parent.steps.includes(entry.node) && !parentSkipNodes.includes(entry.node)) : []
   if (keptSkips.length) throw invalid(keptSkips[0].node + ' is inherited from the parent workflow and cannot be skipped.')
-  const inheritedSkips = (parent?.skips || []).filter(entry => active.includes(entry.node))
+  const declined = draft.settings.INVESTIGATE?.enabled === false && parent?.lineage?.length
+  if (declined && parent.steps.includes('INVESTIGATE') && !parentSkipNodes.includes('INVESTIGATE')) {
+    throw invalid('INVESTIGATE is inherited from the parent workflow and cannot be skipped.')
+  }
+  const inheritedSkips = authored(catalog, parent?.skips).filter(entry => active.includes(entry.node))
   const extra = {
     edges: unique([...(parent?.edges || []), ...(draft.edges || [])].map(edge => JSON.stringify(edge))).map(edge => JSON.parse(edge)),
     removed: unique([...(parent?.removed || []), ...(draft.removed || [])]),
     loops: mergeLoops((parent?.loops || []).filter(entry => active.includes(entry.trigger)), draft.loops || []),
-    skips: [...inheritedSkips, ...(draft.skips || []).filter(entry => !parentSkipNodes.includes(entry.node))]
+    skips: [...inheritedSkips, ...authored(catalog, draft.skips).filter(entry => !inheritedSkips.some(held => held.node === entry.node))]
   }
   const kept_extra = Object.fromEntries(Object.entries(extra).filter(([, list]) => list.length))
-  const effective = { ...draft, ...(projectMode ? { project_mode: projectMode } : {}), nodes, ...kept_extra }
+  const merged = { ...draft, ...(projectMode ? { project_mode: projectMode } : {}), nodes, skips: undefined, ...kept_extra }
+  const effective = tidy({ ...merged, skips: [...(merged.skips || []), ...defaultSkips(catalog, merged, settings)] })
   const base = wire(catalog, active, nodes)
   const graph = shapeGraph(catalog, effective, nodes, base)
   const lineage = parent ? [...parent.lineage, { id: parent.id, name: parent.name, version: parent.version, scope: parent.scope }] : []
@@ -582,6 +601,7 @@ export function sampleLibrary() {
       { stage: 'DONE', family: 'bot_feedback', pass_required: true, producers: ['BOT-FEEDBACK'] },
       { stage: 'PUBLISH', family: 'verification', pass_required: true, producers: ['VERIFY'] }
     ],
+    default_skips: [{ node: 'INVESTIGATE', reason: 'PLAN researches the repository itself', requested: false }],
     conditional_gates: { DONE: ['VALIDATE', 'REVIEW-APP'] },
     models: ['sonnet', 'opus', 'haiku'], model_stages: core.filter(id => id !== 'WORKTREE'), call_budget_usd: 3,
     declarations: [
@@ -589,6 +609,7 @@ export function sampleLibrary() {
         { node, key: 'prompt', label: 'Instructions', type: 'instructions', limits: { max: 2000 }, merge: 'concat', additive: true },
         { node, key: 'model', label: 'Model', type: 'input', limits: { models: true }, merge: 'pin', additive: false },
         { node, key: 'budget', label: 'Budget (USD)', type: 'input', limits: { budget: true }, merge: 'cap', additive: false }]),
+      { node: 'INVESTIGATE', key: 'enabled', label: 'Run this step', type: 'input', limits: { boolean: true, explicit_off: true }, merge: 'or', additive: true },
       { node: 'PLAN', key: 'required_sections', label: 'Required sections', type: 'validation_rule', limits: { max: 8, item_max: 80 }, merge: 'union', additive: true },
       { node: 'PLAN', key: 'output_format', label: 'Output format', type: 'output_format', limits: { choices: ['standard', 'detailed'] }, merge: 'pin', additive: false },
       { node: 'PLAN', key: 'tools', label: 'Registered tools', type: 'tool', limits: { tools: true, read_only: true, max: 4 }, merge: 'union', additive: true },
@@ -616,6 +637,7 @@ export function sampleLibrary() {
   const first = { id: 'default', name: 'Giraffe', scope: 'repository', parent: 'default', version: 1,
     finish: 'DONE', settings: {}, nodes: [] }
   const draft = { ...first, id: 'giraffe-draft-pr', name: 'Draft PR', finish: 'PUBLISH' }
+  const deep = { ...first, id: 'giraffe-deep-investigate', name: 'Deep Investigate', settings: { INVESTIGATE: { enabled: true } } }
   const prototype = { ...first, id: 'giraffe-project-prototype', name: 'Project Prototype', project_mode: 'prototype',
     settings: {
       TRIAGE: { prompt: 'This run implements every issue in the Linear project in one pull request.' },
@@ -631,16 +653,17 @@ export function sampleLibrary() {
     finish: 'PLAN', nodes: [],
     settings: {
       TRIAGE: { prompt: 'Review the adopted pull request from its title, description, comments, and reviews. Establish the outcomes the pull request should deliver and constraints it must preserve. Set bug=false because this review adopts an existing pull request rather than reproducing a reported defect.' },
-      INVESTIGATE: { prompt: 'Inspect the actual pull request diff against its base commit in the pinned worktree. Cite exact file:line references for defects, edge cases, risks, and missing or weak tests. Distinguish findings already raised in existing pull request comments or reviews from new findings.' },
+      INVESTIGATE: { enabled: true, prompt: 'Inspect the actual pull request diff against its base commit in the pinned worktree. Cite exact file:line references for defects, edge cases, risks, and missing or weak tests. Distinguish findings already raised in existing pull request comments or reviews from new findings.' },
       PLAN: { prompt: 'Plan concrete takeover edits and verification steps from the pull request diff and review findings. If the pull request is already sound and verified, record an explicit clean handoff plan noting no further edits are required.' }
     }
   }
-  for (const template of [first, draft, prototype, stack, gated, adopt]) library.entries.push({ template, plan: layout(library, template) })
+  for (const template of [first, draft, deep, prototype, stack, gated, adopt]) library.entries.push({ template, plan: layout(library, template) })
   return library
 }
 
 export function saveSample(library, draft) {
   if (isBuiltin(draft)) throw new Error('Copy a built-in workflow to edit it.')
+  if (isFileBacked(library, draft)) throw new Error('Copy a file-backed workflow to edit it.')
   if (draft.parent === adoptPrId) throw new Error('Choose a parent in a broader scope.')
   const existing = entry(library, draft.id)?.template
   if (existing && isLossyReparent(library, existing.parent, draft.parent)) {

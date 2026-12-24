@@ -39,10 +39,11 @@ module Giraffe
     def base_sha = runtime.fetch("base_sha") { Git::Checkouts::BaseResolver.for_run(git: git, config: run.config) }
     def clause_ids = state.dig("outcome_context", "clauses")
 
-    def read_only_checks(commands = run.config["checks"])
-      results = git.read_only(worktree) { checks.run(workdir, commands: commands) }
-      SandiStatus.record(run, attempt: attempt, reports: results.filter_map { |row| row["sandi"] })
-      results
+    def read_only_checks(commands = run.config["checks"]) = recorded_checks { checks.run(workdir, commands: commands) }
+
+    # The block's check results, once it is known to have left the candidate alone.
+    def recorded_checks(&)
+      git.read_only(worktree, &).tap { |results| SandiStatus.record(run, attempt: attempt, reports: results.filter_map { |row| row["sandi"] }) }
     end
 
     def artifact_record(family)
@@ -94,10 +95,11 @@ module Giraffe
 
     def ask(role, inputs:, **scope, &accept)
       refuse, again = scope.delete(:refuse_questions), scope.delete(:retry_refused) != false
-      scope = {cwd: workdir, writable: false, unit: "main"}.merge(scope)
-      request = Model::Request.new(role: role, attempt: attempt, inputs: {"ticket" => run.state["ticket"]}.merge(inputs), **scope)
-      services.model.call(request, refuse_questions: refuse, retry_refused: again, &accept)
+      services.model.call(request_for(role, inputs: inputs, **scope), refuse_questions: refuse, retry_refused: again, &accept)
     end
+
+    # Runs the block with this ask already under way. Asking the same thing inside it takes the answer.
+    def alongside(role, inputs:, &) = services.model.alongside(request_for(role, inputs: inputs), &)
 
     # Paid calls made by the latest ask.
     def paid_calls = services.model.paid_calls
@@ -109,6 +111,8 @@ module Giraffe
     end
 
     private
+
+    def request_for(role, inputs:, **scope) = Model::Request.new(role: role, attempt: attempt, inputs: {"ticket" => run.state["ticket"]}.merge(inputs), **{cwd: workdir, writable: false, unit: "main"}.merge(scope))
 
     def transition_wake(kind, state:, wake_id: nil)
       transition = PrGraph::Coordinator::WakeTransition.new(kind: kind, state: state, wake_id: wake_id)
