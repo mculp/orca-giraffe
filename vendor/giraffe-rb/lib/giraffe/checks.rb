@@ -7,6 +7,7 @@ require_relative "checks/excerpt"
 require_relative "checks/sandi_status"
 require_relative "checks/test_summary"
 require_relative "checks/tool_outputs"
+require_relative "ordered_pool"
 require_relative "sandbox/cache_env"
 require_relative "sandbox/ruby_paths"
 require_relative "sandbox/seatbelt"
@@ -22,9 +23,11 @@ module Giraffe
       @config, @command, @sandbox = config, command, sandbox
     end
 
-    def run(cwd, commands: config["checks"], network: false)
+    # The results are in the commands' order whatever `concurrency` is. More than 1 is for commands that only read the
+    # checkout.
+    def run(cwd, commands: config["checks"], network: false, concurrency: 1)
       env = project_env(cwd)
-      commands.map do |argv|
+      OrderedPool.map(commands, limit: concurrency) do |argv|
         status, output = capture(argv: confined(argv, cwd: cwd, network: network), cwd: cwd, env: Sandbox::ToolEnv.for_command(argv, env: env))
         check_result(argv: argv, status: status, output: output)
       end

@@ -13,7 +13,7 @@ const host = window.orca?.plugin
 const state = {
   rows: [], workspaces: [], activeWorkspace: null, focusedWorkspace: null,
   pinned: false, target: null, targetKey: null, pinnedRepo: null,
-  unconfiguredWorkspace: null, unconfiguredWorkspaces: [],
+  unconfiguredWorkspace: null, unconfiguredWorkspaces: [], setupWorkspaces: [], switchingTo: null,
   initPreview: null, initLoading: false, initBusy: false, initError: null, initUnsupported: false,
   preview: false, browse: false, tab: 'Workflow', trail: [], pending: null, expandedQuestions: {}
 }
@@ -49,7 +49,10 @@ function tick() {
 
 function applyTarget(reply) {
   if (!reply || typeof reply !== 'object') return
-  if (Array.isArray(reply.workspaces)) state.workspaces = reply.workspaces
+  if (Array.isArray(reply.workspaces)) {
+    state.workspaces = reply.workspaces
+    state.setupWorkspaces = Array.isArray(reply.unconfigured_workspaces) ? reply.unconfigured_workspaces : []
+  }
   if (reply.active_workspace !== undefined) state.activeWorkspace = reply.active_workspace || null
   if (reply.focused_workspace !== undefined) state.focusedWorkspace = reply.focused_workspace || null
   if (typeof reply.pinned === 'boolean') state.pinned = reply.pinned
@@ -61,12 +64,8 @@ function applyTarget(reply) {
   else if (state.target?.kind === 'pinned' && reply.project?.github_repo) state.pinnedRepo = reply.project.github_repo
 }
 
-function draw() {
-  const search = document.activeElement?.classList.contains('search')
-  const editing = document.activeElement?.id === 'edit-text'
-  const caret = (search || editing) && document.activeElement.selectionStart
-  const active = document.activeElement?.dataset
-  const previous = window.scrollY
+// The bar above the content: which repository this is, and the actions that need one.
+function drawHeader() {
   const repoOptions = !state.preview && !state.form && !studio ? repositoryOptions(state) : []
   const showPicker = repoOptions.length > 1 || ((state.target?.kind === 'none' || state.repositorySwitchError) && repoOptions.length > 0)
   $('source').hidden = showPicker
@@ -102,6 +101,22 @@ function draw() {
   $('browse').disabled = !!state.form?.busy
   $('refresh').hidden = state.preview || !!state.form
   $('browse').setAttribute('aria-pressed', String(state.browse))
+}
+
+// Everything on screen belongs to one repository. Show none of it while another one loads.
+function waitFor(message) {
+  drawHeader()
+  $('notice').replaceChildren()
+  $('content').replaceChildren(el('p', 'opening', message))
+}
+
+function draw() {
+  const search = document.activeElement?.classList.contains('search')
+  const editing = document.activeElement?.id === 'edit-text'
+  const caret = (search || editing) && document.activeElement.selectionStart
+  const active = document.activeElement?.dataset
+  const previous = window.scrollY
+  drawHeader()
   $('notice').replaceChildren()
   if (state.error) $('notice').append(errorCard(state))
   if (state.repositorySwitchError && !state.form && !state.preview) {
@@ -136,6 +151,7 @@ function reset() {
   epoch++
   clearTimeout(timer)
   inFlight?.abort()
+  state.switchingTo = null
   $('refresh').classList.remove('busy')
 }
 
@@ -143,6 +159,15 @@ function select(run) {
   Object.assign(state, { run, form: null, edit: null, requested: null, browse: false, node: null, proof: null, tab: 'Workflow',
     error: null, errorCode: null, errorChecks: null, trail: [], arrival: null, restoredFor: null, evidenceHistory: false, expandedQuestions: {} })
   window.scrollTo(0, 0)
+}
+
+// Leaving a repository also drops what was remembered about its runs: the next one has different run IDs.
+function leaveRepository() {
+  clearTimeout(saveTimer)
+  select(null)
+  preferred = null
+  try { localStorage.removeItem('selected-run') } catch { /* Selection remains in memory. */ }
+  Object.assign(state, { rows: [], project: null, skipped: 0, pending: null, activeWorkspace: null })
 }
 
 function resetFormRun() {
@@ -314,11 +339,13 @@ async function refresh(id = currentId(), manual = false) {
     const reply = await host.request('runs.observe', input, { signal: inFlight.signal, timeoutMs: 15000 })
     if (sequence !== epoch) throw new Error('Superseded')
     if (reply.target && (reply.target.key || null) !== state.targetKey) {
-      const browse = state.browse
-      select(null)
-      Object.assign(state, { browse, project: null, rows: [], skipped: 0 })
+      const { browse, target: known } = state
+      // The first reply names the repository; it does not leave one, so the last selected run still applies.
+      if (known) leaveRepository()
+      else Object.assign(state, { rows: [], project: null, skipped: 0 })
+      state.browse = browse
       applyTarget(reply)
-      draw()
+      if (known) waitFor('Reading runs…')
     } else {
       applyTarget(reply)
     }
@@ -448,7 +475,7 @@ function local() {
   clearInitState()
   Object.assign(state, {
     preview: false, browse: true, rows: [], skipped: 0, setup: !host, query: '', project: null,
-    workspaces: [], activeWorkspace: null, focusedWorkspace: null, pinned: false, target: null, targetKey: null, pinnedRepo: null
+    workspaces: [], setupWorkspaces: [], switchingTo: null, activeWorkspace: null, focusedWorkspace: null, pinned: false, target: null, targetKey: null, pinnedRepo: null
   })
   draw()
   if (host) void refresh(null, true)
@@ -504,6 +531,8 @@ function openStudio() {
     id: previous?.workflow?.id || state.run?.workflow?.id || 'default',
     repository: state.project?.github_repo, target: previous?.target ?? state.targetKey, returnLabel: previous ? 'New run' : 'Runs',
     close(library, id) {
+      // Exporting rewrites the configuration, which gives this repository a new key.
+      if (!state.preview && studio.repositoryKey) Object.assign(state, { targetKey: studio.repositoryKey, target: { ...state.target, key: studio.repositoryKey } })
       studio = null
       if (library) {
         if (state.preview) state.samples = library
@@ -744,10 +773,9 @@ async function switchRepository(value, { inForm = false } = {}) {
     clearInitState()
     reset()
     const sequence = epoch
-    select(null)
-    Object.assign(state, { browse: wasBrowsing, rows: [], project: null, skipped: 0, query: '', setup: false })
-    $('notice').replaceChildren()
-    $('content').replaceChildren(el('p', 'opening', 'Switching repository…'))
+    leaveRepository()
+    Object.assign(state, { browse: wasBrowsing, query: '', setup: false, switchingTo: value })
+    waitFor('Switching repository…')
     try {
       const reply = await host.request('runs.select_workspace', { workspace_id }, { timeoutMs: 10000 })
       if (sequence !== epoch) return
@@ -758,7 +786,9 @@ async function switchRepository(value, { inForm = false } = {}) {
       state.repositorySwitchError = 'Could not switch repository. Choose a repository to try again.'
     }
     if (sequence !== epoch) return
+    state.switchingTo = null
     if (state.repositorySwitchError) state.browse = true
+    waitFor('Reading runs…')
     void refresh(null, true)
     return
   }
@@ -769,8 +799,9 @@ async function switchRepository(value, { inForm = false } = {}) {
   const sequence = epoch
   currentForm.busy = true
   currentForm.error = null
-  resetFormRun()
-  Object.assign(state, { project: null, rows: [], skipped: 0 })
+  const { browse } = state
+  leaveRepository()
+  Object.assign(state, { form: currentForm, browse, switchingTo: value })
   draw()
   let switchError = null
   try {
@@ -865,6 +896,12 @@ $('content').onchange = event => {
     return
   }
   if (event.target.id === 'repository') {
+    if (state.setupWorkspaces.some(w => w.id === event.target.value)) {
+      // Setup replaces the form: there is no configuration to run with yet.
+      state.form = null
+      void switchRepository(event.target.value)
+      return
+    }
     void switchRepository(event.target.value, { inForm: true })
     return
   }

@@ -1,0 +1,212 @@
+<script type="module">
+  import { samples } from './sample.mjs'
+  import { sampleLibrary, duplicate, entry, layout, saveSample } from './studio-model.mjs'
+  import { exportChoices } from './workflow-yaml.mjs'
+  import { isBuiltin } from './studio-model.mjs'
+
+  const $ = selector => document.querySelector(selector)
+  const assert = (value, message) => { if (!value) throw new Error(message) }
+  const click = selector => { assert($(selector), 'missing ' + selector); $(selector).click() }
+  const tick = () => new Promise(resolve => setTimeout(resolve, 20))
+  const fits = where => {
+    assert(document.body.scrollWidth <= document.documentElement.clientWidth, where + ': horizontal overflow')
+    const off = []
+    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT)
+    while (walker.nextNode()) {
+      const text = walker.currentNode.textContent.trim()
+      if (!text || walker.currentNode.parentElement.closest('option,script')) continue
+      const range = document.createRange()
+      range.selectNodeContents(walker.currentNode)
+      const box = range.getBoundingClientRect()
+      if (box.width > 0 && (box.right > document.documentElement.clientWidth + 0.5 || box.left < -0.5)) off.push(text)
+    }
+    assert(off.length === 0, where + ': OFF_SCREEN_COUNT=' + off.length + ' ' + JSON.stringify(off))
+  }
+
+  // A saved workflow with a node and instructions, so its YAML has something to show.
+  let library = sampleLibrary()
+  const release = duplicate(entry(library, 'default').template)
+  Object.assign(release, { id: 'release-check', name: 'Release check with a careful final look', scope: 'personal',
+    settings: { PLAN: { prompt: 'Keep the public API stable.' } },
+    nodes: [{ id: 'w-look', kind: 'approval', name: 'Look at the page', prompt: 'Does the page fit a small screen?', before: 'PUBLISH', after: [] }] })
+  library = { ...saveSample(library, release), revision: '1'.repeat(64) }
+
+  const workspaces = [{ id: 'ws-a', name: 'alpha', branch: 'main', focused: true }, { id: 'ws-b', name: 'beta', branch: 'main', focused: false }]
+  const bare = { id: 'ws-c', name: 'gamma-service', branch: 'main', focused: false }
+  const repos = {
+    'ws-a': { key: 'a'.repeat(16), repo: 'example/alpha', run: { ...samples[0], run_id: 'run-a', ticket: { id: 'ALPHA-1', title: 'Only in alpha' } } },
+    'ws-b': { key: 'b'.repeat(16), repo: 'example/beta', run: { ...samples[0], run_id: 'run-b', ticket: { id: 'BETA-2', title: 'Only in beta' } } }
+  }
+  let current = 'ws-a'
+  let written = false
+  let refuse = null
+  const held = []
+  let holding = false
+  const calls = []
+  const letOneThrough = async () => { held.shift()(); await tick() }
+  const workflows = () => library.entries.map(({ plan }) => ({ id: plan.id, name: plan.name, version: plan.version, finish: plan.finish, scope: plan.scope, digest: 'd' }))
+  const target = () => {
+    const ws = [...workspaces, ...(written ? [bare] : [])]
+    return { workspaces: ws, focused_workspace: { id: 'ws-a', name: 'alpha', branch: 'main', configured: true }, pinned: false,
+      ...(written ? {} : { unconfigured_workspaces: [bare] }),
+      ...(current === 'ws-c' && !written ? { active_workspace: null, target: { kind: 'setup', key: null } } :
+        { active_workspace: ws.find(w => w.id === current), target: { kind: current === 'ws-a' ? 'focused' : 'selected', key: current === 'ws-c' ? 'c'.repeat(16) : repos[current].key } }) }
+  }
+  const observe = input => {
+    if (current === 'ws-c' && !written) return { setup: true, unconfigured_workspace: bare, ...target() }
+    const here = repos[current] || { repo: 'example/gamma', run: null }
+    if (input.id && input.id !== here.run?.run_id) return { code: 'read', error: 'Cannot read this run.', ...target() }
+    return { schema_version: 1, runs: here.run ? [here.run] : [], skipped: 0, project: { github_repo: here.repo, base: 'main', workflows: workflows() },
+      ...(input.id ? { run: here.run } : {}), ...target() }
+  }
+  window.orca = { plugin: { request: async (name, input) => {
+    calls.push([name, input])
+    if (holding) await new Promise(resolve => held.push(resolve))
+    switch (name) {
+      case 'runs.select_workspace': current = input.workspace_id || 'ws-a'; return target()
+      case 'runs.observe': return observe(input)
+      case 'runs.init_preview': return { ok: true, exists: false, config_path: '.giraffe/config.yml', workspace: bare,
+        detected: { stack: 'ruby', base: 'main', runner: 'claude', available_runners: ['claude'], checks: [['rake']], lint: [] }, yaml: 'base: main\n',
+        warnings: ['.giraffe/runs/ is not ignored by Git. Add it to .gitignore so run journals stay out of commits.', 'Orca plugin detected: keep runs_dir outside the plugin checkout (e.g. ../../.giraffe-runs/gamma).'] }
+      case 'runs.init_write': written = true; return { ok: true, written: true, ...target(), observe: observe({}) }
+      case 'runs.workflows': return library
+      case 'runs.export_workflow': {
+        const choices = exportChoices(library, input.id, { builtin: isBuiltin })
+        if (!input.destination) return { id: input.id, revision: library.revision, choices }
+        if (refuse) return { code: 'export', error: refuse }
+        if (input.destination === 'workflow') entry(library, input.id).read_only = true
+        return { written: true, path: choices.find(c => c.kind === input.destination).path, destination: input.destination, library, target: 'e'.repeat(16) }
+      }
+      default: return { error: 'unexpected ' + name }
+    }
+  } } }
+  try { localStorage.setItem('selected-run', 'run-a') } catch { /* Ephemeral frame */ }
+  const remembered = () => { try { return localStorage.getItem('selected-run') } catch { return null } }
+  const choose = value => { const picker = $('#workspace'); picker.value = value; picker.dispatchEvent(new Event('change')) }
+  const noAlpha = when => {
+    assert(!/alpha/i.test($('#content').textContent + $('#notice').textContent + $('#source').title), when + ': alpha is still on screen')
+    assert($('#new').hidden && $('#studio').hidden, when + ': actions of the previous repository are still offered')
+    assert(!$('.run-row.selected') && !$('.graph'), when + ': a run is still selected')
+  }
+
+  window.checkPanel = async () => {
+    await tick()
+    assert($('#content').textContent.includes('ALPHA-1') && !$('#studio').hidden, 'open the first repository')
+    assert(!$('#workspace').hidden && $('#workspace').value === '', 'the picker follows the focused workspace')
+    fits('first repository')
+
+    // Hold every reply, then let them through one at a time.
+    holding = true
+    choose('ws-b')
+    await tick()
+    noAlpha('while switching')
+    assert($('#workspace').value === 'ws-b', 'the header names the repository being opened')
+    assert(remembered() !== 'run-a', 'the previous repository’s run is forgotten')
+    await letOneThrough()
+    noAlpha('while reading runs')
+    assert($('#workspace').value === 'ws-b' && $('#content').textContent === 'Reading runs…', 'wait instead of claiming that there are no runs')
+    await letOneThrough()
+    noAlpha('before the run opens')
+    holding = false
+    await letOneThrough()
+    await tick()
+    assert($('#content').textContent.includes('BETA-2') && !$('#content').textContent.includes('ALPHA-1'), 'open the chosen repository')
+    assert(!calls.some(([name, input]) => name === 'runs.observe' && input.id === 'run-a' && calls.findIndex(c => c[0] === 'runs.select_workspace') < calls.findIndex(c => c[1] === input)),
+      'never ask the new repository for the old run')
+
+    // The focus can move without anyone touching the picker.
+    choose('')
+    await tick()
+    await tick()
+    assert($('#content').textContent.includes('ALPHA-1'), 'return to the focused repository')
+    current = 'ws-b'
+    holding = true
+    click('#refresh')
+    await tick()
+    await letOneThrough()
+    noAlpha('after the focus moved')
+    holding = false
+    while (held.length) await letOneThrough()
+    await tick()
+    assert($('#content').textContent.includes('BETA-2'), 'follow the focus')
+
+    // A repository without a configuration can be set up while others are configured.
+    const offer = [...$('#workspace').options].find(option => option.value === 'ws-c')
+    assert(offer?.textContent === 'Set up gamma-service…', 'offer setup beside configured repositories')
+    choose('ws-c')
+    await tick()
+    await tick()
+    assert($('.init-card').textContent.includes('Initialize Giraffe') && $('#workspace').value === 'ws-c', 'open setup for the chosen repository')
+    assert(calls.some(([name, input]) => name === 'runs.init_preview' && input.workspace_id === 'ws-c'), 'inspect the chosen repository')
+    const warnings = [...document.querySelectorAll('.init-warnings li')].map(node => node.textContent)
+    assert(warnings.length === 2 && /\.gitignore/.test(warnings[0]) && /runs_dir outside/.test(warnings[1]), 'show what init asks to fix')
+    fits('setup')
+    click('#refresh')
+    await tick()
+    assert($('.init-card') && $('#workspace').value === 'ws-c', 'stay in setup when polling')
+    click('.init-primary')
+    await tick()
+    await tick()
+    assert(!$('.init-card') && $('#content').textContent.includes('example/gamma'), 'open the new repository after setup')
+
+    // Export a saved workflow.
+    click('#browse')
+    await tick()
+    choose('ws-b')
+    await tick()
+    await tick()
+    const openWorkflow = async id => {
+      click('#studio')
+      await tick()
+      click('[data-action="library"]')
+      click('[data-action="load"][data-value="' + id + '"]')
+    }
+    await openWorkflow('default')
+    assert(!$('[data-action="export"]'), 'a built-in workflow has nothing to export')
+    click('[data-action="library"]')
+    click('[data-action="load"][data-value="release-check"]')
+    fits('saved workflow')
+    click('[data-action="export"]')
+    await tick()
+    assert($('.wf-yaml').textContent.includes('Keep the public API stable.') && $('.wf-yaml').textContent.startsWith('id: release-check'), 'preview the workflow file')
+    assert($('.wf-destinations').textContent.includes('.giraffe/workflows/release-check-with-a-careful-final-look.yml'), 'name the file')
+    fits('export a file')
+    let copied = null
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async text => { copied = text } } })
+    click('[data-action="export-copy"]')
+    await tick()
+    assert(copied === $('.wf-yaml').textContent && $('[data-action="export-copy"]').textContent === 'Copied', 'copy the YAML')
+
+    const config = $('[name=destination][value=config]')
+    config.checked = true
+    config.dispatchEvent(new Event('change', { bubbles: true }))
+    assert($('.wf-yaml').textContent.startsWith('workflow:\n  name: Release check') && $('[data-action="export-copy"]').textContent === 'Copy YAML', 'preview the repository workflow')
+    click('[data-action="export-save"]')
+    assert($('.wf-export-confirm').textContent.includes('Replace the repository workflow?') && $('.wf-export-confirm').textContent.includes('.giraffe/config.yml'), 'ask before replacing')
+    assert(!calls.some(([, input]) => input.destination), 'write nothing before the answer')
+    fits('confirm the export')
+    click('[data-action="export-cancel"]')
+    assert(!$('.wf-export-confirm'), 'cancel')
+    refuse = 'Not exported. Node IDs must be unique.'
+    click('[data-action="export-save"]')
+    click('[data-action="export-confirm"]')
+    await tick()
+    assert($('.wf-export [role=alert]').textContent === refuse && !$('.wf-export-saved'), 'explain a refused export')
+    fits('refused export')
+    refuse = null
+    const file = $('[name=destination][value=workflow]')
+    file.checked = true
+    file.dispatchEvent(new Event('change', { bubbles: true }))
+    click('[data-action="export-save"]')
+    click('[data-action="export-confirm"]')
+    await tick()
+    assert($('.wf-export-saved').textContent.includes('Saved to .giraffe/workflows/release-check-with-a-careful-final-look.yml'), 'confirm where it was saved')
+    const [, sent] = calls.filter(([name]) => name === 'runs.export_workflow').at(-1)
+    assert(sent.destination === 'workflow' && sent.revision === library.revision && Object.keys(sent).sort().join() === 'destination,id,revision,target',
+      'send only the workflow, the destination and the reviewed revision')
+    fits('saved export')
+    click('[data-action="cancel-edit"]')
+    assert($('.wf-file-note') && $('.wf-status').textContent.includes('Workflow file · Copy on edit') && !$('[data-action="export"]'), 'the exported workflow is now read-only')
+    fits('file-backed workflow')
+  }
+</script>

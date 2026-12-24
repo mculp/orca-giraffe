@@ -1,6 +1,6 @@
 import { button, el, icon, money } from './view.mjs'
 import { title } from './model.mjs'
-import { LOOP_EXITS, adoptPrId, allowedPlacements, builtins, declaration, declared, droppedRequirements, endings, entry, isBuiltin, isLossyReparent, kinds, optionState, removable, scopes, stages, toolOf } from './studio-model.mjs'
+import { LOOP_EXITS, adoptPrId, allowedPlacements, builtins, declaration, declared, defaultSkip, droppedRequirements, endings, entry, isBuiltin, isFileBacked, isLossyReparent, kinds, optionState, removable, scopes, stages, toolOf } from './studio-model.mjs'
 
 export function tool(action, label, glyph, value = '') {
   const b = button('tool', action, value, icon(glyph))
@@ -93,6 +93,7 @@ export function metadata(studio) {
   }
   if (form.project_mode) block.prepend(el('p', 'wf-note', 'Project scheduling · ' + (form.project_mode === 'stack' ? 'Project Stack' : 'Project Prototype')))
   if (base) block.prepend(el('p', 'wf-note', 'You are creating a copy. Giraffe’s built-in workflow stays available.'))
+  else if (isFileBacked(library, draft)) block.prepend(el('p', 'wf-note', 'You are creating a copy. The workflow file stays unchanged.'))
   return block
 }
 
@@ -158,6 +159,12 @@ function optionInput(catalog, decl, own, inherited) {
   const { limits } = decl
   const name = optionName(decl.key)
   let input
+  if (limits.explicit_off) {
+    input = select(name, inherited === true || own === undefined ? '' : String(own),
+      inherited === true ? [['', 'On · Required']] : [['', 'Default'], ['true', 'On'], ['false', 'Off']])
+    input.disabled = inherited === true
+    return input
+  }
   if (limits.boolean) {
     input = el('input', '')
     input.type = 'checkbox'
@@ -236,7 +243,7 @@ export function coreFields(studio) {
   const { library, selected, plan, draft, pending } = studio
   const [glyph, description] = builtins[selected]
   const decls = declared(library.catalog, selected)
-  const own = pending || (isBuiltin(draft) ? {} : draft.settings[selected] || {})
+  const own = pending || (draft.id === 'default' ? {} : draft.settings[selected] || {})
   const deps = plan.dependencies[selected].map(id => plan.nodes.find(n => n.id === id)?.name || title(id))
   const area = el('div', 'wf-fields', el('div', 'wf-description', symbol('core', glyph), el('span', '', description)),
     el('div', 'wf-spec', el('span', 'muted', 'Requires'), deps.join(' + ') || 'A reviewed issue'),
@@ -251,6 +258,7 @@ export function coreFields(studio) {
     return area
   }
   if (isBuiltin(draft)) area.append(el('p', 'wf-help', 'Applying changes creates a personal copy.'))
+  else if (isFileBacked(library, draft)) area.append(el('p', 'wf-help', 'Applying changes creates a copy. The workflow file stays unchanged.'))
   for (const decl of decls) area.append(optionRow(studio, decl, own[decl.key]))
   area.append(el('div', 'wf-diff'))
   if (!isBuiltin(draft) && draft.parent && draft.parent !== 'default') {
@@ -304,6 +312,7 @@ export function settingsFrom(data, decls) {
       continue
     }
     const raw = data.get(name)
+    if (limits.explicit_off) { if (raw) options[key] = raw === 'true'; continue }
     if (limits.boolean) { if (raw !== null) options[key] = true; continue }
     if (!raw?.trim()) continue
     if (limits.budget) options[key] = Number(raw)
@@ -409,9 +418,10 @@ export function flowFields(studio) {
 
   if (core) {
     const skipped = (draft.skips || []).find(entry => entry.node === id) || (plan.skips || []).find(entry => entry.node === id)
+    const byDefault = !!skipped && defaultSkip(catalog, skipped)
     const inheritedSkip = origins.skips?.[id] === 'inherited'
     const inheritedStage = origins.steps?.[id] === 'inherited'
-    const skipLocked = inheritedSkip || inheritedStage
+    const skipLocked = byDefault || inheritedSkip || inheritedStage
     if (removable(catalog, id, plan.finish)) {
       const box = el('input', '')
       box.type = 'checkbox'
@@ -426,7 +436,8 @@ export function flowFields(studio) {
       area.append(el('fieldset', 'wf-links wf-skip', el('legend', 'caption', 'Skip'),
         el('label', skipLocked ? 'wf-locked' : '', box, 'Skip this stage'), reason,
         el('p', 'wf-help', 'A skipped stage stays in the graph and is recorded in the run history with this reason.')))
-      if (inheritedSkip) area.append(lockedNote('This skip comes from a parent workflow.'))
+      if (byDefault) area.append(lockedNote('Skipped by default. Set “Run this step” to On in its settings to run it.'))
+      else if (inheritedSkip) area.append(lockedNote('This skip comes from a parent workflow.'))
       if (!skipped) area.append(...[dropNote(catalog, plan, id)].filter(Boolean))
       if (inheritedStage) area.append(lockedNote('This stage is inherited from the parent workflow and cannot be skipped or removed.'))
       else area.append(button('back wf-before', 'remove-stage', id, icon('trash'), 'Remove ' + stageName(plan, id)))

@@ -78,8 +78,11 @@ export function workspaceLabels(workspaces = []) {
 export function repositoryOptions(state) {
   if (state?.preview) return []
   const workspaces = state?.workspaces || []
-  if (!workspaces.length && !state.pinned && state.target?.kind !== 'none') return []
-  const labels = workspaceLabels(workspaces)
+  // Open repositories without a configuration can be chosen here too: that opens their setup.
+  const setup = (state?.setupWorkspaces || []).filter(w => !workspaces.some(known => known.id === w.id))
+  if (!workspaces.length && !state.pinned && !['none', 'setup'].includes(state.target?.kind)) return []
+  if (!workspaces.length && !state.pinned && setup.length < 2) return []
+  const labels = workspaceLabels([...workspaces, ...setup])
   const options = []
   if (state.target?.kind === 'none') {
     options.push({ value: 'no-repository', label: 'No repository selected', kind: 'none' })
@@ -93,11 +96,16 @@ export function repositoryOptions(state) {
   for (const w of workspaces) {
     options.push({ value: w.id, label: labels.get(w.id) || w.name, kind: 'workspace', workspace: w })
   }
+  for (const w of setup) {
+    options.push({ value: w.id, label: 'Set up ' + (labels.get(w.id) || w.name) + '…', kind: 'setup', workspace: w })
+  }
   return options
 }
 
 export function selectedRepositoryValue(state) {
+  if (state?.switchingTo !== null && state?.switchingTo !== undefined) return state.switchingTo
   const kind = state?.target?.kind
+  if (kind === 'setup') return state.unconfiguredWorkspace?.id || ''
   if (kind === 'none') return 'no-repository'
   if (kind === 'pinned' || kind === 'focused') return ''
   return state?.activeWorkspace?.id || ''
@@ -106,7 +114,7 @@ export function selectedRepositoryValue(state) {
 export function targetSource(state) {
   if (state?.preview) return null
   const kind = state?.target?.kind
-  if (!kind || kind === 'none') return null
+  if (!kind || kind === 'none' || kind === 'setup') return null
   if (kind === 'pinned') return 'Pinned in Settings'
   const ws = state.activeWorkspace
   const label = ws ? (workspaceLabels(state.workspaces || []).get(ws.id) || ws.name) : null

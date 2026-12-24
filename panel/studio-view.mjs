@@ -1,6 +1,6 @@
 import { el, icon, button, connect } from './view.mjs'
 import { title } from './model.mjs'
-import { adoptPrId, canContinueDraftToDone, continuationPreview, entry, loopExitLabel, builtins, declared, droppedRequirements, kinds, endings, isBuiltin, removedStageLock, stages } from './studio-model.mjs'
+import { adoptPrId, canContinueDraftToDone, continuationPreview, entry, loopExitLabel, builtins, declared, droppedRequirements, kinds, endings, isBuiltin, isFileBacked, removedStageLock, stages } from './studio-model.mjs'
 import { tool, symbol, nodeFields, metadata, coreFields, picker, flowFields, stageName, droppedText } from './studio-fields.mjs'
 
 function continuationControl(studio) {
@@ -149,11 +149,11 @@ function templateHeader(studio) {
   const { draft, dirty } = studio
   const readOnly = draft.id === adoptPrId
   const modeTag = presetBadge(draft)
-  const subtitle = [title(draft.scope), draft.version ? 'v' + draft.version : 'New', endings[draft.finish]].join(' · ')
+  const subtitle = [title(draft.scope), isFileBacked(studio.library, draft) ? 'File' : draft.version ? 'v' + draft.version : 'New', endings[draft.finish]].join(' · ')
   return el('section', 'wf-selected', button('wf-select', 'library', '', symbol('main', 'flow'),
     el('span', 'wf-choice-text', el('strong', '', draft.name), el('span', 'muted', subtitle)),
     modeTag ? el('span', 'wf-tag', modeTag) : null, icon('down')),
-    readOnly ? null : tool('meta', isBuiltin(draft) ? 'Customize workflow' : 'Workflow settings', 'settings'),
+    readOnly ? null : tool('meta', isBuiltin(draft) || isFileBacked(studio.library, draft) ? 'Customize workflow' : 'Workflow settings', 'settings'),
     dirty || readOnly ? null : tool('duplicate', 'Duplicate workflow', 'copy'))
 }
 
@@ -161,6 +161,7 @@ function diagram(studio) {
   const { plan, dirty, draft, past, future, library } = studio
   const readOnly = draft.id === adoptPrId
   const builtin = isBuiltin(draft)
+  const fileBacked = isFileBacked(library, draft)
   const undo = tool('undo', 'Undo change', 'undo')
   const redo = tool('redo', 'Redo change', 'redo')
   undo.disabled = !past.length
@@ -178,7 +179,7 @@ function diagram(studio) {
   const map = el('div', 'graph wf-graph', ...plan.steps.map(id => row(studio, id)))
   const info = el('div', 'wf-status', icon(dirty ? 'time' : 'check'),
     dirty ? 'Unsaved changes' : (studio.saved ? 'Saved' : plan.steps.length + ' steps'),
-    el('span', 'muted', readOnly ? 'Built-in · Plan only' : builtin ? 'Built-in · Copy on edit' : studio.preview ? 'Preview only' : (plan.nodes.length || 'No') + ' added'))
+    el('span', 'muted', readOnly ? 'Built-in · Plan only' : builtin ? 'Built-in · Copy on edit' : fileBacked ? 'Workflow file · Copy on edit' : studio.preview ? 'Preview only' : (plan.nodes.length || 'No') + ' added'))
   const buttons = el('div', 'wf-bottom', info)
   if (dirty) {
     const apply = button('primary', 'save', '', studio.busy ? 'Validating…' : 'Save workflow', studio.busy ? null : icon('check'))
@@ -190,6 +191,7 @@ function diagram(studio) {
     buttons.append(apply)
   } else {
     buttons.append(button('primary', 'use', '', 'Use for new run', icon('next')))
+    if (canExport(studio)) buttons.append(button('back', 'export', '', icon('file'), 'Export to repository'))
     if (!builtin && draft.scope !== 'personal') {
       buttons.append(button('back', 'extend', '', icon('branch'), 'Build on this workflow'))
     }
@@ -198,7 +200,9 @@ function diagram(studio) {
     ? el('p', 'wf-note wf-plan-only', 'Adopt PR is a built-in, plan-only workflow. It stops after Plan and cannot be edited or copied.')
     : builtin
       ? el('p', 'wf-note wf-builtin-note', 'Built-in workflow · Immutable. Adding a node or changing settings creates an editable copy.')
-      : null
+      : fileBacked
+        ? el('p', 'wf-note wf-file-note', 'Set in a workflow file · Read-only here. Edit the file to change it for everyone, or make an edit to start a copy.')
+        : null
   const parentLimitNote = !readOnly && draft.finish !== 'DONE' && !canContinue
     ? el('div', 'wf-note wf-parent-note',
       draft.parent && draft.parent !== 'default'
@@ -221,6 +225,70 @@ function diagram(studio) {
   return [area, buttons]
 }
 
+// Only a workflow saved on this machine has something to share: built-ins ship with Giraffe and files are shared already.
+const canExport = ({ draft, library }) => draft.version > 0 && !isBuiltin(draft) && !isFileBacked(library, draft)
+
+const destinations = {
+  workflow: ['Workflow file', 'Adds this workflow to the repository’s library. Its other workflows stay the same.'],
+  config: ['Repository workflow', 'Makes this the workflow every run uses by default, with everything it inherits. Replaces the workflow section of the configuration.']
+}
+
+function exportView(studio) {
+  const { exporting, busy, preview, draft } = studio
+  const { choices, kind, step } = exporting
+  const area = el('div', 'wf-fields wf-export', el('h1', '', 'Export to repository'))
+  if (step === 'saved') {
+    const done = el('div', 'notice wf-export-saved', icon('check'), el('div', '',
+      el('strong', '', 'Saved to ' + exporting.saved),
+      el('p', '', 'Commit this file to share the workflow with your team.'),
+      kind === 'config' ? el('p', '', 'New runs use it as the repository workflow. Your saved copy builds on that workflow, so running the copy would repeat its steps.')
+        : el('p', '', 'The file replaces your saved copy. To change it, edit the file or copy the workflow here.')))
+    done.setAttribute('role', 'status')
+    area.append(done, button('primary', 'cancel-edit', '', 'Done', icon('check')))
+    return area
+  }
+  if (!choices) {
+    area.append(exporting.error ? error(exporting.error) : el('p', 'opening', 'Preparing YAML…'))
+    if (exporting.error) area.append(button('compact', 'export', '', icon('refresh'), 'Try again'))
+    return area
+  }
+  const options = el('fieldset', 'wf-links wf-destinations', el('legend', 'caption', 'Save as'))
+  for (const choice of choices) {
+    const [name, help] = destinations[choice.kind]
+    const input = el('input', '')
+    Object.assign(input, { type: 'radio', name: 'destination', value: choice.kind, checked: choice.kind === kind })
+    options.append(el('label', 'wf-destination', input, el('span', '', el('strong', '', name),
+      el('code', '', choice.path), el('span', 'muted', help))))
+  }
+  area.append(options)
+  const choice = choices.find(item => item.kind === kind)
+  if (choice.error) {
+    area.append(error(choice.error))
+    return area
+  }
+  const code = el('pre', 'wf-yaml', el('code', '', choice.yaml))
+  code.tabIndex = 0
+  code.setAttribute('aria-label', 'YAML for ' + choice.path)
+  const copied = { done: ['check', 'Copied'], failed: ['close', 'Copy failed'] }[exporting.copied] || ['copy', 'Copy YAML']
+  area.append(code)
+  if (exporting.error) area.append(error(exporting.error))
+  if (step === 'confirm') {
+    const ask = el('div', 'wf-note wf-export-confirm', el('strong', '', kind === 'config' ? 'Replace the repository workflow?' : 'Add this workflow file?'),
+      el('p', '', kind === 'config' ? 'This rewrites the workflow section of ' + choice.path + '. The rest of the file stays the same.'
+        : 'This creates ' + choice.path + ' for “' + draft.name + '”.'),
+      el('div', 'wf-buttons', button('compact', 'export-cancel', '', 'Cancel'),
+        button('primary', 'export-confirm', '', busy ? 'Checking and saving…' : kind === 'config' ? 'Replace workflow' : 'Create file', busy ? null : icon('check'))))
+    ask.setAttribute('role', 'group')
+    area.append(ask)
+    return area
+  }
+  const save = button('primary', 'export-save', '', 'Save to repository', icon('next'))
+  save.disabled = preview
+  area.append(el('div', 'wf-buttons', button('compact', 'export-copy', '', icon(copied[0]), copied[1]), save))
+  if (preview) area.append(el('p', 'wf-help', 'This is a sample library, so there is no repository to save to.'))
+  return area
+}
+
 function libraryList(studio) {
   const root = el('div', 'wf-fields', el('h1', '', 'Workflows'))
   root.append(el('p', 'wf-help', 'Choose a workflow to inspect, duplicate or use for a new run.'),
@@ -228,7 +296,7 @@ function libraryList(studio) {
   for (const { template: item, plan } of studio.library.entries) {
     const selected = item.id === studio.draft.id
     const modeTag = presetBadge(item)
-    const label = [title(item.scope), 'v' + item.version, plan.steps.length + ' steps'].join(' · ')
+    const label = [title(item.scope), isFileBacked(studio.library, item) ? 'File' : 'v' + item.version, plan.steps.length + ' steps'].join(' · ')
     root.append(button('wf-choice' + (selected ? ' picked' : ''), 'load', item.id, symbol('main', 'flow'),
       el('span', 'wf-choice-text', el('strong', '', item.name), el('span', 'muted', label)),
       modeTag ? el('span', 'wf-tag', modeTag) : null, icon(selected ? 'check' : 'arrow')))
@@ -259,7 +327,7 @@ function editor(studio) {
   confirm.type = 'submit'
   const controls = el('div', 'wf-buttons', cancel, confirm)
   if (mode === 'node' && selected) controls.prepend(tool('remove', 'Remove node', 'trash'))
-  if (mode === 'core' && !isBuiltin(draft) && draft.settings[selected]) controls.prepend(tool('reset', 'Reset custom settings', 'undo'))
+  if (mode === 'core' && draft.id !== 'default' && draft.settings[selected]) controls.prepend(tool('reset', 'Reset custom settings', 'undo'))
   const fixed = mode === 'node' && studio.locked || (core || flow) && (readOnly || (core && !declared(library.catalog, selected).length))
   if (!fixed) form.append(controls)
   if (core && !readOnly) {
@@ -274,19 +342,20 @@ function editor(studio) {
 }
 
 export function drawStudio(studio) {
-  const { root, mode, draft } = studio
+  const { root, mode, draft, library } = studio
   const back = button('back', 'studio-back', '', icon('back'), mode === 'diagram' ? studio.returnLabel : 'Workflow Studio')
   const top = el('div', 'wf-top', back, el('span', 'muted', studio.preview ? 'Sample library' : studio.repository))
   let contents
   switch (mode) {
     case 'diagram': contents = diagram(studio); break
+    case 'export': contents = [exportView(studio)]; break
     case 'library': contents = [libraryList(studio)]; break
     case 'picker': {
       const continuation = !studio.target && !studio.invalid ? continuationControl(studio) : null
       const continueCard = continuation ? el('div', 'wf-continue-card', continuation.button, continuation.detail) : null
       contents = [el('div', 'wf-fields', el('h1', '', 'Add node'),
         el('p', 'wf-help', studio.target ? 'Before ' + title(studio.target) : 'Choose a node to insert into ' + draft.name + '.'),
-        isBuiltin(draft) ? el('p', 'wf-note', 'Adding a node creates an editable copy of ' + draft.name + '.') : null,
+        isBuiltin(draft) || isFileBacked(library, draft) ? el('p', 'wf-note', 'Adding a node creates an editable copy of ' + draft.name + '.') : null,
         picker(studio), continueCard)]
       break
     }

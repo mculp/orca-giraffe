@@ -1,8 +1,11 @@
-import { createHash } from 'node:crypto'
-import { existsSync, readFileSync } from 'node:fs'
-import { basename, isAbsolute, join, relative } from 'node:path'
-import { bundledPaths, execute, failure, issueFromOrca, projectFromOrca } from './bridge.mjs'
+import { createHash, randomUUID } from 'node:crypto'
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, rmdirSync, writeFileSync } from 'node:fs'
+import { basename, dirname, extname, isAbsolute, join, relative } from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
+import { bundledPaths, execute, failure, issueFromOrca, projectFromOrca, resumeCaps } from './bridge.mjs'
 import { pullRequest } from './panel/pull-request.mjs'
+import { isBuiltin } from './panel/studio-model.mjs'
+import { ExportError, POLICY_KEYS, exportChoices, upsertWorkflowYaml } from './panel/workflow-yaml.mjs'
 
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i
 const sha = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i
@@ -13,7 +16,7 @@ const authoring = ['workflows', 'validate_workflow', 'save_workflow']
 const inspections = ['observe', 'artifact', 'doctor']
 const initActions = ['init_preview', 'init_write']
 const edits = ['catalog_nodes', 'propose_edit', 'confirm_edit']
-const methods = [...inspections, ...initActions, 'restore', 'review', 'start', 'project_tick', 'answer', 'approve', 'request_changes', 'resume', 'promote', 'cancel', 'sync', ...edits, ...authoring]
+const methods = [...inspections, ...initActions, 'restore', 'review', 'start', 'project_tick', 'answer', 'approve', 'request_changes', 'resume', 'promote', 'cancel', 'sync', ...edits, ...authoring, 'export_workflow']
 
 export const CONFIG_CANDIDATES = [
   '.giraffe/config.yml',
@@ -87,7 +90,7 @@ const nodeFields = {
 const modelOptions = ['model', 'budget', 'prompt']
 const stageSettings = {
   TRIAGE: modelOptions,
-  INVESTIGATE: modelOptions,
+  INVESTIGATE: [...modelOptions, 'enabled'],
   REPRODUCE: modelOptions,
   PLAN: [...modelOptions, 'required_sections', 'output_format', 'tools'],
   BUILD: modelOptions,
@@ -160,6 +163,16 @@ function validate(action, input) {
     workflowRequest(action, input)
     return {}
   }
+  if (action === 'export_workflow') {
+    only(input, ['id', 'destination', 'revision', 'target'])
+    if (input.target !== undefined && (typeof input.target !== 'string' || !/^[0-9a-f]{16}$/.test(input.target))) throw new Error('Invalid target')
+    if (typeof input.id !== 'string' || !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(input.id)) throw new Error('Invalid workflow ID')
+    if (input.destination !== undefined && !['workflow', 'config'].includes(input.destination)) throw new Error('Invalid destination')
+    if (input.destination !== undefined && (typeof input.revision !== 'string' || !/^[0-9a-f]{64}$/.test(input.revision))) {
+      throw new Error('Missing library revision')
+    }
+    return {}
+  }
   if (action === 'restore') {
     only(input, ['run_id', 'context', 'ticket'])
     validId(input.run_id)
@@ -188,7 +201,7 @@ function validate(action, input) {
     return subjectFor(input.issue, input.workflow_id)
   }
   const fields = ['id', 'revision', 'request_id']
-  if (action === 'resume') fields.push('keep_edits', 'discard_edits', 'extra_turns')
+  if (action === 'resume') fields.push('keep_edits', 'discard_edits', 'extra_turns', ...Object.keys(resumeCaps))
   if (action === 'approve' || action === 'request_changes') {
     fields.push('question_id')
     if (typeof input?.question_id !== 'string' || !input.question_id.startsWith('workflow-')) throw new Error('Invalid approval')
@@ -203,6 +216,11 @@ function validate(action, input) {
     if (input.keep_edits && input.discard_edits) throw new Error('Invalid recovery option')
     if (input.extra_turns !== undefined && (!Number.isSafeInteger(input.extra_turns) || input.extra_turns <= 0 || input.extra_turns > 200)) {
       throw new Error('Invalid extra turns')
+    }
+    for (const [key, ceiling] of Object.entries(resumeCaps)) {
+      if (input[key] !== undefined && (!Number.isSafeInteger(input[key]) || input[key] <= 0 || input[key] > ceiling)) {
+        throw new Error('Invalid run limit')
+      }
     }
   }
   if (action === 'request_changes' && input.note !== undefined) short(input.note, 4096)
@@ -382,6 +400,13 @@ function sanitizeRepoRootName(value) {
   return name && name !== '.' && name !== '..' && name.length <= 150 ? name : null
 }
 
+// Init reports what the person should fix by hand, such as a missing .gitignore entry.
+function sanitizeInitWarnings(list, context) {
+  if (!Array.isArray(list)) return []
+  const lines = list.map(item => sanitizeDoctorText(item, context)).filter(Boolean)
+  return [...new Set(lines)].slice(0, 12).map(line => line.length > 600 ? line.slice(0, 599).trimEnd() + '…' : line)
+}
+
 export function sanitizeInitResult(action, result, workspace) {
   if (result?.error) return result
   if (!result || typeof result !== 'object' || result.ok !== true ||
@@ -425,12 +450,14 @@ export function sanitizeInitResult(action, result, workspace) {
     ...(typeof raw.node_version === 'string' && raw.node_version.trim() ? { node_version: raw.node_version.trim().slice(0, 40) } : {}),
     ...(typeof raw.package_manager === 'string' && raw.package_manager.trim() ? { package_manager: raw.package_manager.trim().slice(0, 40) } : {})
   }
+  const warnings = sanitizeInitWarnings(result.warnings, context)
   const base = {
     ok: true,
     workspace: publicWorkspaceWithFocus(workspace),
     config_path: relConfig,
     detected,
-    yaml: result.yaml
+    yaml: result.yaml,
+    ...(warnings.length ? { warnings } : {})
   }
   if (action === 'init_preview') {
     return {
@@ -612,6 +639,21 @@ async function resolveTarget(orca, state, options = {}) {
       }
     }
     const selected = discovered.find(w => w.id === wantedId)
+    // An unconfigured workspace can be chosen to set it up. A chosen workspace that loses its configuration is an error.
+    const setup = !selected && (selecting || state.settingUp) ? local.unconfigured.find(w => w.id === wantedId) : null
+    if (setup) {
+      if (selecting) Object.assign(state, { selectedId: wantedId, settingUp: true })
+      return {
+        paths: { giraffePath: effectiveGiraffePath, configPath: '', runsDir, rubyPath },
+        workspaces: publicWorkspaces,
+        activeWorkspace: null,
+        focused,
+        pinned,
+        target: { kind: 'setup', key: null },
+        ...initMeta,
+        unconfiguredTarget: setup
+      }
+    }
     if (!selected) {
       return {
         error: workspaceMissingError(),
@@ -626,6 +668,7 @@ async function resolveTarget(orca, state, options = {}) {
     }
     const key = targetKey(selected.configPath)
     if (selecting && key) state.selectedId = wantedId
+    if (key && state.selectedId === wantedId) state.settingUp = false
     return {
       ...(key ? {} : { error: failure('configuration') }),
       paths: { giraffePath: effectiveGiraffePath, configPath: selected.configPath, runsDir, rubyPath },
@@ -639,7 +682,7 @@ async function resolveTarget(orca, state, options = {}) {
     }
   }
 
-  if (selecting) state.selectedId = null
+  if (selecting) Object.assign(state, { selectedId: null, settingUp: false })
   const active = configPath ? null : discovered.find(w => w.focused) || null
   const effectiveConfig = active ? active.configPath : configPath
   const kind = configPath ? 'pinned' : active ? 'focused' : 'none'
@@ -693,8 +736,100 @@ async function handleInit(orca, state, action, input, signal) {
   }
 }
 
-const targetReply = ({ workspaces, activeWorkspace, focused, pinned, target }) =>
-  ({ workspaces, active_workspace: activeWorkspace, focused_workspace: focused, pinned, target })
+const targetReply = ({ workspaces, activeWorkspace, focused, pinned, target, paths, unconfiguredWorkspaces }) => ({
+  workspaces, active_workspace: activeWorkspace, focused_workspace: focused, pinned, target,
+  ...(paths?.giraffePath && unconfiguredWorkspaces?.length ? { unconfigured_workspaces: unconfiguredWorkspaces } : {})
+})
+
+const refuseExport = message => { throw new ExportError(message) }
+
+function plainDirectory(path, label) {
+  let stat
+  try { stat = lstatSync(path) } catch { return false }
+  if (!stat.isDirectory()) refuseExport(label + ' must be a regular folder, not a link or a file.')
+  return true
+}
+
+// Saves a workflow beside the repository's own configuration. The panel names a saved workflow and a destination,
+// never a path or any content. The engine compiles the result before it counts: a refused export leaves no change.
+async function exportWorkflow({ paths, rootPath }, input, signal) {
+  const { configPath } = paths
+  const folder = dirname(configPath)
+  const files = join(folder, 'workflows')
+  const read = async config => {
+    const query = { action: 'workflows' }
+    return checked(await execute({ ...paths, configPath: config }, query, [], signal), query, {})
+  }
+  const library = await read(configPath)
+  if (library.error) return library
+  try {
+    const inside = rootPath ? relative(rootPath, folder) : '..'
+    const shown = inside.startsWith('..') || isAbsolute(inside) ? basename(folder) : inside.split('\\').join('/')
+    const taken = plainDirectory(files, 'The workflows folder') ? readdirSync(files) : []
+    const choices = exportChoices(library, input.id, { builtin: isBuiltin, folder: shown, config: basename(configPath), taken })
+    if (!input.destination) return { id: input.id, revision: library.revision, choices: choices.map(({ policy, ...shared }) => shared) }
+    if (input.revision !== library.revision) return failure('workflow_conflict')
+    const choice = choices.find(item => item.kind === input.destination)
+    if (choice.error) return { code: 'export', error: choice.error }
+    const save = choice.kind === 'workflow' ? saveWorkflowFile : saveRepositoryWorkflow
+    const saved = await save({ configPath, files, choice, id: input.id, read })
+    if (saved.error) return saved
+    return { written: true, path: choice.path, destination: choice.kind, library: saved, target: targetKey(configPath) }
+  } catch (error) {
+    if (error instanceof ExportError) return { code: 'export', error: error.message }
+    // A file system error message names host paths.
+    return { code: 'export', error: 'Could not write to this repository. Check its folder permissions and try again.' }
+  }
+}
+
+// The engine's own words where it gives them; never a path.
+const refused = library => ({ code: 'export', error: 'Not exported. ' + library.error })
+
+async function saveWorkflowFile({ configPath, files, choice, id, read }) {
+  const path = join(files, basename(choice.path))
+  const created = !existsSync(files)
+  let kept = false
+  if (created) mkdirSync(files)
+  try {
+    writeFileSync(path, choice.yaml, { flag: 'wx' })
+  } catch (error) {
+    if (error.code === 'EEXIST') refuseExport('That workflow file was just created by someone else. Export again to choose another name.')
+    rmSync(path, { force: true })
+    throw error
+  }
+  try {
+    const library = await read(configPath)
+    if (library.error) return refused(library)
+    kept = library.entries.some(item => item.template.id === id && item.read_only)
+    return kept ? library : { code: 'export', error: 'Giraffe did not pick up the exported file, so it was removed.' }
+  } finally {
+    if (!kept) {
+      rmSync(path, { force: true })
+      if (created && !readdirSync(files).length) rmdirSync(files)
+    }
+  }
+}
+
+async function saveRepositoryWorkflow({ configPath, choice, read }) {
+  const stat = lstatSync(configPath)
+  if (!stat.isFile()) refuseExport('The repository configuration must be a regular file, not a link.')
+  const before = readFileSync(configPath, 'utf8')
+  // Try it beside the real configuration, where relative paths and `extends:` resolve the same way.
+  const candidate = join(dirname(configPath), '.export-' + randomUUID() + extname(configPath))
+  try {
+    writeFileSync(candidate, upsertWorkflowYaml(before, choice.yaml), { flag: 'wx', mode: stat.mode & 0o777 })
+    const library = await read(candidate)
+    if (library.error) return refused(library)
+    const root = library.entries.find(item => item.template.id === 'default')?.template || {}
+    const same = POLICY_KEYS.every(key => isDeepStrictEqual(root[key] ?? [], choice.policy[key] ?? []))
+    if (!same) refuseExport('This configuration combines its workflow with a shared one or is not plain block YAML, so the result would differ. Export a workflow file instead.')
+    if (readFileSync(configPath, 'utf8') !== before) refuseExport('The repository configuration changed while exporting. Try again.')
+    renameSync(candidate, configPath)
+    return library
+  } finally {
+    rmSync(candidate, { force: true })
+  }
+}
 
 async function handle(orca, state, action, input, signal, lookup, projectLookup) {
   if (initActions.includes(action)) return handleInit(orca, state, action, input, signal)
@@ -705,7 +840,7 @@ async function handle(orca, state, action, input, signal, lookup, projectLookup)
   if (resolved.error) return action === 'observe' ? { ...resolved.error, ...targetReply(resolved) } : resolved.error
   const { paths, rootPath, target, unconfiguredTarget, unconfiguredWorkspaces } = resolved
   const { giraffePath, configPath, runsDir } = paths
-  if (!giraffePath || !(configPath || runsDir)) {
+  if (!giraffePath || target.kind === 'setup' || !(configPath || runsDir)) {
     if (action !== 'observe') return failure('configuration')
     const hasTarget = resolved.workspaces.length || resolved.focused || resolved.pinned
     const hasInit = Boolean(giraffePath && unconfiguredTarget)
@@ -721,6 +856,8 @@ async function handle(orca, state, action, input, signal, lookup, projectLookup)
   }
   if ((!inspections.includes(action) || action === 'doctor') && action !== 'restore' && !configPath) return failure('configuration')
   if (input.target !== undefined && input.target !== target.key) return failure('changed')
+
+  if (action === 'export_workflow') return exportWorkflow(resolved, input, signal)
 
   const query = { action, ...input }
   delete query.target
@@ -756,10 +893,10 @@ async function handle(orca, state, action, input, signal, lookup, projectLookup)
 }
 
 export function register(orca, lookup, projectLookup = projectFromOrca) {
-  const state = { selectedId: null }
+  const state = { selectedId: null, settingUp: false }
   const subscriptions = []
   if (orca.settings?.onDidChange) {
-    subscriptions.push(orca.settings.onDidChange(() => { state.selectedId = null }))
+    subscriptions.push(orca.settings.onDidChange(() => { Object.assign(state, { selectedId: null, settingUp: false }) }))
   }
   // An explicit choice only: null returns to the pinned configuration or the focused workspace.
   orca.panels.handle('runs.select_workspace', async input => {

@@ -523,6 +523,22 @@ select.entry { min-width: 0; text-overflow: ellipsis; cursor: pointer }
 .wf-buttons .primary { width: auto; margin: 0; font-size: 12px; min-height: 34px }
 .wf-buttons .compact { background: none; min-height: 34px }
 .wf-editor .notice { margin: 12px 0 }
+.wf-export { display: grid; gap: 12px; min-width: 0; padding-bottom: 20px }
+.wf-export > * { margin: 0; min-width: 0 }
+.wf-destinations .wf-destination { align-items: flex-start; gap: 8px; padding: 7px 0; min-height: 24px }
+.wf-destination input { margin-top: 3px; flex: none }
+.wf-destination span { min-width: 0; overflow-wrap: anywhere }
+.wf-destination strong, .wf-destination code, .wf-destination .muted { display: block }
+.wf-destination code { font-size: 11px; margin: 2px 0 }
+.wf-destination .muted { font-size: 11px; line-height: 1.45 }
+.wf-yaml { padding: 10px; max-height: 320px; overflow: auto; border: 1px solid var(--line); border-radius: 7px; background: color-mix(in srgb, var(--ink) 3%, var(--bg)); font: 10.5px/1.5 "SF Mono", Menlo, Consolas, monospace; color: var(--ink) }
+.wf-yaml code { font: inherit; white-space: pre-wrap; overflow-wrap: anywhere }
+.wf-export .wf-buttons { flex-wrap: wrap }
+.wf-export-confirm p { margin: 4px 0 0 }
+.wf-export-confirm .wf-buttons { margin: 10px 0 0 }
+.wf-export-saved { display: flex; gap: 8px; overflow-wrap: anywhere; border-color: color-mix(in srgb, var(--green) 22%, var(--bg)); background: color-mix(in srgb, var(--green) 5%, var(--bg)) }
+.wf-export-saved > div { min-width: 0 }
+.wf-export-saved p { margin: 4px 0 0 }
 .wf-before { margin: 18px 0 0 }
 @media (max-width: 325px) {
   .wf-heading { gap: 4px }
